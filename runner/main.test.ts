@@ -8,7 +8,7 @@ import { mkdtempSync, mkdirSync, readFileSync, symlinkSync, writeFileSync, lstat
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  buildPrompt, caddyConfig, humanCommentsSinceFactory, lastFactoryMarker, readJobFile, redact,
+  agentLimits, buildPrompt, caddyConfig, humanCommentsSinceFactory, lastFactoryMarker, readJobFile, redact,
   reworksSinceApproval, setFactoryLogin, writeJobFile, type Config,
 } from "./main.ts";
 
@@ -227,4 +227,13 @@ test("Fehlerkommentar enthält keine Server-Dateien und keine Tokens", async () 
     startedAt: "2026-11-11T10:00:00Z", finishedAt: "2026-11-11T10:05:00Z", exitCode: 1 });
   const posted = calls.map((x) => x.stdin).join("\n");
   assert.ok(!posted.includes("GEHEIM"));
+});
+
+// ---------- Ressourcengrenzen der Agent-Container ----------
+
+test("agentLimits setzt --cpus nur, wenn containerCpus konfiguriert ist", () => {
+  assert.equal(agentLimits(cfg()).includes("--cpus"), false);
+  const l = agentLimits(cfg({ containerCpus: "1.5" }));
+  assert.equal(l[l.indexOf("--cpus") + 1], "1.5");
+  assert.equal(l[l.indexOf("--memory") + 1], "3g");
 });
