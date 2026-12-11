@@ -268,6 +268,7 @@ Die Konfiguration liegt in `/etc/software-factory/config.json`. Die wichtigsten 
 | `model` | `opus` | Modell für alle Agents |
 | `jobTimeoutMinutes` | `90` | Danach wird ein Lauf abgebrochen |
 | `containerMemory` | `3g` | Arbeitsspeicher pro Agent-Container |
+| `containerCpus` | leer (unbegrenzt) | CPU-Grenze pro Agent-Container als Text, z. B. `"1.5"`. Höchstens so viele wie der Server Kerne hat, sonst startet kein Job. Nur in diesem Fork |
 | `preview.max` | `1` | Gleichzeitige Vorschauen |
 | `preview.domain` | leer | Subdomain für HTTPS-Vorschauen (Schritt 6b) |
 | `allowedUsers` | `[]` | Weitere GitHub-Nutzer, deren Antworten und Änderungswünsche die Factory annimmt. Dein eigener Login zählt immer |

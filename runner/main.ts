@@ -283,7 +283,7 @@ const jobDir = (cfg: Config, repo: string, n: number) => join(cfg.dataDir, "jobs
 const scenarioDir = (cfg: Config, repo: string, n: number) => join(cfg.dataDir, "scenarios", `${repo.replace("/", "__")}__${n}`);
 export const agentLimits = (cfg: Config) => [
   "--memory", cfg.containerMemory, "--memory-swap", cfg.containerMemory, "--pids-limit", "4096", "--shm-size", "1g",
-  ...(cfg.containerCpus ? ["--cpus", cfg.containerCpus] : []),
+  ...(cfg.containerCpus ? ["--cpus", String(cfg.containerCpus)] : []),
 ];
 
 async function listContainers(): Promise<Container[]> {
