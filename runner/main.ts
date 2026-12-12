@@ -100,6 +100,12 @@ async function run(cmd: string[], opts: { input?: string; env?: Record<string, s
 const gh = (args: string[], input?: string) => run(["gh", ...args], { input });
 const docker = (args: string[], env?: Record<string, string>, timeoutMs?: number) => run(["docker", ...args], { env, timeoutMs });
 
+// ---------- GitHub-Zugang für Container ----------
+// In den Containern arbeiten KI-Agenten mit Internetzugang. Mit FACTORY_AGENT_GH_TOKEN bekommen sie einen
+// eingeschränkten Token; der Runner selbst behält seinen Login (Issues, Board, Pull Requests).
+export const agentToken = (env: Record<string, string | undefined>) => env.FACTORY_AGENT_GH_TOKEN?.trim() || null;
+const containerToken = async () => agentToken(process.env) ?? (await gh(["auth", "token"])).trim();
+
 // ---------- Dateien aus Job-Ordnern ----------
 // Der Container kann in seinem Job-Ordner beliebige Dateien anlegen, auch Symlinks auf Dateien des Servers.
 // Der Runner läuft als root: Er liest und schreibt dort deshalb nur normale Dateien und folgt keinen Links.
@@ -374,7 +380,7 @@ async function launch(cfg: Config, repo: string, issue: Issue, phase: Phase, mod
   await setStage(repo, issue, status);
   await syncBoard(cfg, issue.url, status);
 
-  const ghToken = (await gh(["auth", "token"])).trim();
+  const ghToken = await containerToken();
   const authVar = process.env.CLAUDE_CODE_OAUTH_TOKEN ? "CLAUDE_CODE_OAUTH_TOKEN" : "ANTHROPIC_API_KEY";
   await docker(["rm", "-f", name]).catch(() => {});
   await docker([
@@ -564,7 +570,7 @@ async function syncPreviews(cfg: Config, repo: string, issues: Issue[]) {
     rmSync(src, { recursive: true, force: true });
     mkdirSync(src, { recursive: true });
     chownSync(src, CONTAINER_UID, CONTAINER_UID);
-    const ghToken = (await gh(["auth", "token"])).trim();
+    const ghToken = await containerToken();
     await docker(["run", "--rm", "-e", `REPO=${repo}`, "-e", `BRANCH=factory/${issueNr}`, "-e", "GH_TOKEN",
       "-v", `${src}:/src`, "--entrypoint", "bash", image, "-c",
       `gh auth setup-git >/dev/null && gh repo clone "$REPO" /src/app -- --quiet --depth 1 --branch "$BRANCH"`], { GH_TOKEN: ghToken });
@@ -633,7 +639,7 @@ async function maybeImprove(cfg: Config, freeSlots: number) {
   mkdirSync(work, { recursive: true }); mkdirSync(runs, { recursive: true });
   if (!existsSync(metrics)) writeFileSync(metrics, "");
   chownSync(work, CONTAINER_UID, CONTAINER_UID);
-  const ghToken = (await gh(["auth", "token"])).trim();
+  const ghToken = await containerToken();
   const authVar = process.env.CLAUDE_CODE_OAUTH_TOKEN ? "CLAUDE_CODE_OAUTH_TOKEN" : "ANTHROPIC_API_KEY";
   await docker(["run", "-d", "--name", "sf-improve", "--label", "sf.improve=1",
     ...agentLimits(cfg),
@@ -796,6 +802,7 @@ async function main() {
   log("runner:started", {
     login: FACTORY_LOGIN, allowedUsers: cfg.allowedUsers ?? [],
     preview: cfg.preview ? previewLink(cfg, 1).replace(/:4001$/, ":4001…") : "aus",
+    agentZugang: agentToken(process.env) ? "eingeschränkter Token" : "voller Login",
     containerUid: CONTAINER_UID, repos: cfg.repos, maxParallel: cfg.maxParallel, model: cfg.model, workflow: cfg.workflow,
   });
   while (true) {

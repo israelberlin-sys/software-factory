@@ -10,6 +10,7 @@ import { join } from "node:path";
 import {
   agentLimits, buildPrompt, caddyConfig, humanCommentsSinceFactory, lastFactoryMarker, readJobFile, redact,
   reworksSinceApproval, setFactoryLogin, writeJobFile, type Config,
+  agentToken,
 } from "./main.ts";
 
 const tmp = () => mkdtempSync(join(tmpdir(), "sf-test-"));
@@ -236,4 +237,10 @@ test("agentLimits setzt --cpus nur, wenn containerCpus konfiguriert ist", () => 
   const l = agentLimits(cfg({ containerCpus: "1.5" }));
   assert.equal(l[l.indexOf("--cpus") + 1], "1.5");
   assert.equal(l[l.indexOf("--memory") + 1], "3g");
+});
+
+test("Container bekommen den eingeschränkten Token nur, wenn er gesetzt ist", () => {
+  assert.equal(agentToken({}), null);
+  assert.equal(agentToken({ FACTORY_AGENT_GH_TOKEN: "  " }), null);
+  assert.equal(agentToken({ FACTORY_AGENT_GH_TOKEN: " github_pat_x\n" }), "github_pat_x");
 });
