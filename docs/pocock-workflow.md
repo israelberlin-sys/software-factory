@@ -91,7 +91,7 @@ Auf deinem Rechner:
 
    Hast du sie schon anders installiert (z. B. mit `npx skills`), bleib dabei, sonst hast du jeden Skill doppelt.
 
-2. **Projekt wie gewohnt anlegen bzw. anbinden** (Schritt 8 der [Server-Anleitung](hostinger-vps-setup.md)): neues Projekt mit `new-project.sh` und `/init`, bestehendes mit `add-repo.sh` und `/init`. Die Factory braucht weiterhin `docs/stack.md` und `.factory/setup.json`.
+2. **Projekt wie gewohnt anlegen bzw. anbinden** (Schritt 8 der [Server-Anleitung](hostinger-vps-setup.md)): neues Projekt mit `new-project.sh` und `/factory-init`, bestehendes mit `add-repo.sh` und `/factory-init`. Die Factory braucht weiterhin `docs/stack.md` und `.factory/setup.json`.
 
 3. **Im Projekt `/setup-matt-pocock-skills` ausführen** und so antworten:
    - **Issue-Tracker:** GitHub

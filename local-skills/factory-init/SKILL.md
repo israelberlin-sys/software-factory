@@ -1,5 +1,5 @@
 ---
-name: init
+name: factory-init
 description: Initialize a new Software Factory project. Reads docs/briefing.md, interviews the user, writes PRD, stack decision, design system and feature map, then scaffolds the chosen stack and fills .factory/setup.json. Run once at the very start.
 argument-hint: "optional: what you want to build"
 user-invocable: true

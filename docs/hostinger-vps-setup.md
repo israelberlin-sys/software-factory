@@ -142,7 +142,7 @@ cd software-factory
 
 Danach hast du in jedem Projekt diese Befehle in Claude Code (eine laufende Claude-Code-Sitzung vorher neu starten):
 
-- `/init`: richtet ein Projekt ein (Produktbeschreibung, Stack, Design, Feature-Liste)
+- `/factory-init`: richtet ein Projekt ein (Produktbeschreibung, Stack, Design, Feature-Liste)
 - `/write-spec`: erarbeitet mit dir im Interview die Spezifikation für ein Feature
 - `/to-factory`: übergibt eine fertige Spec als GitHub Issue an die Factory
 
@@ -172,7 +172,7 @@ Das Skript erledigt drei Dinge auf einmal:
 Dann im neuen Projektordner:
 
 1. Leg eine kurze Projektbeschreibung als `docs/briefing.md` ab: Was soll entstehen, für wen, was ist wichtig?
-2. Starte Claude Code und führe `/init` aus. Claude stellt dir Fragen und legt daraus Produktbeschreibung, Stack, Design-Vorgaben und die Feature-Liste an, inklusive `.factory/setup.json` mit den Befehlen für Installation, Start und Prüfungen.
+2. Starte Claude Code und führe `/factory-init` aus. Claude stellt dir Fragen und legt daraus Produktbeschreibung, Stack, Design-Vorgaben und die Feature-Liste an, inklusive `.factory/setup.json` mit den Befehlen für Installation, Start und Prüfungen.
 3. Prüf das Ergebnis und push es.
 
 ### Bestehendes Repo
@@ -184,7 +184,7 @@ cd /opt/software-factory
 ./scripts/add-repo.sh dein-github-name/dein-repo
 ```
 
-Führ danach im Projekt auf deinem Rechner ebenfalls `/init` aus, damit die Factory Stack und Prüfbefehle kennt.
+Führ danach im Projekt auf deinem Rechner ebenfalls `/factory-init` aus, damit die Factory Stack und Prüfbefehle kennt.
 
 Für jedes weitere Projekt wiederholst du einfach einen der beiden Wege. Alle Repos landen auf demselben Board; einen Neustart der Factory brauchst du nicht.
 
