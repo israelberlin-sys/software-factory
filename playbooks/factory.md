@@ -51,9 +51,9 @@ Ziel: eine klare Entscheidung in wenigen Minuten. **Kein Code, keine Commits, ke
 
 **Kleine Änderung** (Titel beginnt mit `Änderung:`; ohne Spec)
 - Zulässig nur, wenn alles zutrifft: Das Issue beschreibt Ist und Soll, es geht um **ein** abgegrenztes Verhalten an etwas Vorhandenem, und es braucht keine neue Seite, keinen neuen Ablauf, keinen neuen Dienst, keine neue Abhängigkeit, keine Änderung am Datenmodell und nichts an Anmeldung, Rechten oder dem Löschen von Daten.
-- Diese Grenzen gelten auch im Bau und bei Änderungswünschen am offenen PR: Würde eine überschritten, `question` statt weiterbauen. Die Abnahme prüft den Diff dagegen (`git diff origin/<standard-branch>...`).
 - Sonst ist es ein Feature → `rejected` mit der Bitte um eine Spec. Fehlt nur das Soll → `question`.
 - Trifft es zu: Testszenarien schreiben und `approved`. Im Bau und in der Abnahme gilt der Weg wie beim Bug, das Issue ersetzt die Spec.
+- Diese Grenzen gelten auch im Bau und bei Änderungswünschen am offenen PR: Würde eine überschritten, `question` statt weiterbauen. Die Abnahme prüft den Diff dagegen (`git diff origin/<standard-branch>...`). Überschreitet der Diff sie in der Abnahme, ist das `rework` (in der letzten Runde `unresolved`).
 
 **Testszenarien für die Abnahme** (nur bei `approved`)
 - Schreibe sie nach `/scenarios/scenarios.md`. Dieser Ordner liegt **außerhalb des Repos**. Der Entwickler-Agent sieht ihn nie, nur die spätere Abnahme. Nichts davon ins Repo, in Commits oder Kommentare schreiben.
