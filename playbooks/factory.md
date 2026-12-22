@@ -30,7 +30,7 @@ Ziel: eine klare Entscheidung in wenigen Minuten. **Kein Code, keine Commits, ke
 
 1. `factory-report checking "<was du prüfst>"`
 2. Lies Issue und alle Kommentare. Antworten des Menschen auf frühere Fragen gelten verbindlich.
-3. Entscheide: **Feature** (neues Verhalten) oder **Bug** (Verhalten weicht vom erwarteten ab).
+3. Entscheide: **Feature** (neues Verhalten), **Bug** (Verhalten weicht vom erwarteten ab) oder **kleine Änderung** (nur wenn der Titel des Issues mit `Änderung:` beginnt).
 
 **Feature**
 - Suche die Zeile `Spec: <pfad>` im Issue oder in den Kommentaren, z. B. `Spec: features/PROJ-3-genre-sortierung/spec.md`.
@@ -49,6 +49,11 @@ Ziel: eine klare Entscheidung in wenigen Minuten. **Kein Code, keine Commits, ke
 **Bug**
 - Ist klar, was falsch ist und was stattdessen passieren soll? Lässt es sich nachvollziehen? Dann Testszenarien schreiben und `approved`. Sonst `question` (z. B. erwartetes Verhalten fehlt).
 
+**Kleine Änderung** (Titel beginnt mit `Änderung:`; ohne Spec)
+- Zulässig nur, wenn alles zutrifft: Das Issue beschreibt Ist und Soll, es geht um **ein** abgegrenztes Verhalten an etwas Vorhandenem, und es braucht keine neue Seite, keinen neuen Ablauf, keinen neuen Dienst und keine Änderung am Datenmodell.
+- Sonst ist es ein Feature → `rejected` mit der Bitte um eine Spec. Fehlt nur das Soll → `question`.
+- Trifft es zu: Testszenarien schreiben und `approved`. Im Bau und in der Abnahme gilt der Weg wie beim Bug, das Issue ersetzt die Spec.
+
 **Testszenarien für die Abnahme** (nur bei `approved`)
 - Schreibe sie nach `/scenarios/scenarios.md`. Dieser Ordner liegt **außerhalb des Repos**. Der Entwickler-Agent sieht ihn nie, nur die spätere Abnahme. Nichts davon ins Repo, in Commits oder Kommentare schreiben.
 - Pro Akzeptanzkriterium (bzw. pro Bug) mindestens ein Szenario, dazu die wichtigsten Randfälle. Jedes Szenario mit ID (`S-1` …), Bezug (`AK-2`), Ausgangslage, konkreten Schritten im Browser bzw. Aufruf, erwartetem Ergebnis.
@@ -60,7 +65,7 @@ Danach beendest du die Arbeit.
 
 1. **Architektur:** `factory-report architecture "..."`
    - Feature: Skill `architecture` → `design.md` im Feature-Ordner der Spec.
-   - Bug: Fehler reproduzieren, Test schreiben, der ihn zeigt, und rot laufen lassen.
+   - Bug oder kleine Änderung: Ist-Zustand nachstellen, Test für das erwartete Verhalten schreiben und rot laufen lassen.
 2. **Umsetzung:** `factory-report implementing "..."`
    - Feature: Skill `build`. Bug: Fix. Commit-Reihenfolge beim Bug: erst der rote Test, dann der Fix.
    - Kleine, sinnvolle Commits mit Feature-ID aus der Spec, sonst Issue-Nummer: `feat(PROJ-3): ... (#12)`, `fix(#12): ...`.
@@ -93,7 +98,7 @@ Du bist ein **unabhängiger Prüfer**. Du hast nichts entwickelt und vertraust k
 
 Zwischenstände meldest du in dieser Phase nicht. Am Ende meldest du genau einmal `accepted`, `rework` oder (nur in der letzten Runde) `unresolved`.
 
-1. Lies die Spec (`spec.md` im Feature-Ordner) und die Testszenarien unter `/scenarios/scenarios.md`. Fehlen die Szenarien, leite sie selbst aus den Akzeptanzkriterien ab und vermerke das im Bericht.
+1. Lies die Spec (`spec.md` im Feature-Ordner; bei Bug und kleiner Änderung das Issue) und die Testszenarien unter `/scenarios/scenarios.md`. Fehlen die Szenarien, leite sie selbst aus den Akzeptanzkriterien ab und vermerke das im Bericht.
 2. Du bist auf dem Branch des Pull Requests. Führe `factory-verify` aus.
 3. Starte die App (`.factory/setup.json` → `dev`) auf einem freien Port und teste **jedes Szenario selbst im Browser** (Playwright-Skript mit Node, Chromium ist installiert). Halte wichtige Zustände mit `factory-screenshot` fest.
 4. Prüfe zusätzlich kurz auf Offensichtliches: Konsolenfehler, kaputte Darstellung auf 375px, Eingaben, die die App zum Absturz bringen.
