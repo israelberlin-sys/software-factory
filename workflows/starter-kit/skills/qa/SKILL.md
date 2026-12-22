@@ -53,7 +53,7 @@ Use [template.md](template.md): each AK/EC with result, bugs with severity and r
 - **READY:** no Critical or High bugs → `features/INDEX.md` status `Approved`
 - **NOT READY:** fix (back to implementing) or, after three rounds, report honestly in the PR with assessment "Bitte genau prüfen"
 
-## Bug Mode (for bug issues)
+## Bug Mode (for bug issues and small changes titled "Änderung:")
 No feature folder needed. Verify the failing test is now green, test the reported scenario manually, run regression on related features. Put the result into the PR body instead of a qa-report.md.
 
 ## Commit

@@ -50,7 +50,8 @@ Ziel: eine klare Entscheidung in wenigen Minuten. **Kein Code, keine Commits, ke
 - Ist klar, was falsch ist und was stattdessen passieren soll? Lässt es sich nachvollziehen? Dann Testszenarien schreiben und `approved`. Sonst `question` (z. B. erwartetes Verhalten fehlt).
 
 **Kleine Änderung** (Titel beginnt mit `Änderung:`; ohne Spec)
-- Zulässig nur, wenn alles zutrifft: Das Issue beschreibt Ist und Soll, es geht um **ein** abgegrenztes Verhalten an etwas Vorhandenem, und es braucht keine neue Seite, keinen neuen Ablauf, keinen neuen Dienst und keine Änderung am Datenmodell.
+- Zulässig nur, wenn alles zutrifft: Das Issue beschreibt Ist und Soll, es geht um **ein** abgegrenztes Verhalten an etwas Vorhandenem, und es braucht keine neue Seite, keinen neuen Ablauf, keinen neuen Dienst, keine neue Abhängigkeit, keine Änderung am Datenmodell und nichts an Anmeldung, Rechten oder dem Löschen von Daten.
+- Diese Grenzen gelten auch im Bau und bei Änderungswünschen am offenen PR: Würde eine überschritten, `question` statt weiterbauen. Die Abnahme prüft den Diff dagegen (`git diff origin/<standard-branch>...`).
 - Sonst ist es ein Feature → `rejected` mit der Bitte um eine Spec. Fehlt nur das Soll → `question`.
 - Trifft es zu: Testszenarien schreiben und `approved`. Im Bau und in der Abnahme gilt der Weg wie beim Bug, das Issue ersetzt die Spec.
 
@@ -67,7 +68,7 @@ Danach beendest du die Arbeit.
    - Feature: Skill `architecture` → `design.md` im Feature-Ordner der Spec.
    - Bug oder kleine Änderung: Ist-Zustand nachstellen, Test für das erwartete Verhalten schreiben und rot laufen lassen.
 2. **Umsetzung:** `factory-report implementing "..."`
-   - Feature: Skill `build`. Bug: Fix. Commit-Reihenfolge beim Bug: erst der rote Test, dann der Fix.
+   - Feature: Skill `build`. Bug oder kleine Änderung: nur das Nötige, bis der Test grün ist. Commit-Reihenfolge beim Bug: erst der rote Test, dann der Fix.
    - Kleine, sinnvolle Commits mit Feature-ID aus der Spec, sonst Issue-Nummer: `feat(PROJ-3): ... (#12)`, `fix(#12): ...`.
 3. **Tests:** `factory-report verifying "..."`
    - Skill `qa` → `qa-report.md` im Feature-Ordner (beim Bug: Ergebnis in den PR).
@@ -78,7 +79,7 @@ Danach beendest du die Arbeit.
    1. `Closes #<nummer>`
    2. **Spec:** Link zur `spec.md` (bei Features)
    3. **Was umgesetzt wurde** (2–4 Sätze, verständlich ohne Code-Kenntnisse)
-   4. **Akzeptanzkriterien** aus der Spec, jedes mit Ergebnis (✅ / ❌)
+   4. **Akzeptanzkriterien** aus der Spec, jedes mit Ergebnis (✅ / ❌); bei Bug und kleiner Änderung das Soll aus dem Issue
    5. **Annahmen, die ich getroffen habe** (eine pro Zeile, oder „keine")
    6. **Checks** (Inhalt aus `/work/verify.md`)
    7. **Screenshots** (Ausgabe von `factory-screenshot`), falls es sichtbare Änderungen gibt

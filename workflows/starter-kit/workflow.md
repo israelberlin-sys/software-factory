@@ -28,15 +28,16 @@ features/
 - **Prüfung** (eigener, kurzer Lauf, baut nichts)
   - Feature: Spec vorhanden? Jedes Akzeptanzkriterium testbar? Widerspruchsfrei, passend zum Stack, Voraussetzungen erfüllt?
   - Bug: Ist klar, was falsch ist und was stattdessen passieren soll?
+  - Kleine Änderung (Titel beginnt mit `Änderung:`): ohne Spec zulässig, Grenzen stehen im Playbook
   - Bei Freigabe: Testszenarien für die Abnahme schreiben (`/scenarios/scenarios.md`, außerhalb des Repos, der Entwickler-Agent sieht sie nie)
-  - Ergebnis: **Freigegeben**, **Rückfrage** oder **Abgelehnt** (Feature ohne Spec wird immer abgelehnt)
+  - Ergebnis: **Freigegeben**, **Rückfrage** oder **Abgelehnt** (ein Feature ohne Spec wird immer abgelehnt)
 - **Bau** (startet automatisch, sobald ein Platz frei ist)
-  - Schritt **Architektur** → Skill `architecture` → `design.md` (Bug: reproduzieren, roter Test)
-  - Schritt **Umsetzung** → Skill `build` (Bug: Fix)
+  - Schritt **Architektur** → Skill `architecture` → `design.md` (Bug und kleine Änderung: Ist nachstellen, roter Test)
+  - Schritt **Umsetzung** → Skill `build` (Bug und kleine Änderung: nur das Nötige)
   - Schritt **Tests** → Skill `qa` → `qa-report.md`
   - Ergebnis: Pull Request → **Abnahme**
 - **Abnahme** (eigener Lauf, neuer Agent, entwickelt nichts)
-  - Kennt nur Spec, Testszenarien und den PR-Branch. Startet die App und testet jedes Szenario im Browser.
+  - Kennt nur Spec (sonst das Issue), Testszenarien und den PR-Branch. Startet die App und testet jedes Szenario im Browser.
   - Bestanden → **Review**. Nicht bestanden → Befunde zurück in die Entwicklung (max. 2 Runden, danach Review mit „Bitte genau prüfen")
 
 ## Status auf dem Board
