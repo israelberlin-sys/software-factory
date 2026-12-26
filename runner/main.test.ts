@@ -112,18 +112,32 @@ test("Caddy: mit Domain HTTPS, ohne Domain nur HTTP", () => {
 // ---------- factory-verify ----------
 
 const VERIFY = join(import.meta.dirname, "..", "image", "bin", "factory-verify");
-function verifyRepo(setup: string | null) {
+type VerifyOpts = { gitleaks?: string | null; branchFile?: string };
+// Stub statt gitleaks, damit die Tests ohne Installation laufen; null = Werkzeug fehlt
+function verifyRepo(setup: string | null, { gitleaks = "exit 0", branchFile }: VerifyOpts = {}) {
   const work = tmp();
   const repo = join(work, "repo");
   mkdirSync(join(repo, ".factory"), { recursive: true });
   if (setup !== null) writeFileSync(join(repo, ".factory", "setup.json"), setup);
   const git = (...a: string[]) => execFileSync("git", ["-C", repo, ...a], { stdio: "ignore" });
   git("init", "-q"); git("add", "-A");
-  git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init", "--allow-empty");
-  const r = spawnSync("bash", [VERIFY], { env: { ...process.env, FACTORY_WORK: work }, encoding: "utf8" });
+  const commit = () => git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init", "--allow-empty");
+  commit();
+  git("update-ref", "refs/remotes/origin/main", "HEAD");
+  if (branchFile) { writeFileSync(join(repo, branchFile), "x\n"); git("add", "-A"); commit(); }
+  const bin = join(work, "bin");
+  mkdirSync(bin);
+  for (const tool of ["bash", "git", "jq", "grep", "tail", "cut", "mktemp", "rm", "cat"]) {
+    const path = spawnSync("bash", ["-c", `command -v ${tool}`], { encoding: "utf8" }).stdout.trim();
+    if (path.startsWith("/")) symlinkSync(path, join(bin, tool));
+  }
+  if (gitleaks !== null) writeFileSync(join(bin, "gitleaks"), `#!/bin/bash\necho "$@" > "${work}/gitleaks.args"\n${gitleaks}\n`, { mode: 0o755 });
+  const r = spawnSync("bash", [VERIFY], { env: { ...process.env, PATH: bin, FACTORY_WORK: work, FACTORY_DEFAULT_BRANCH: "main" }, encoding: "utf8" });
   let verify: any = null;
   try { verify = JSON.parse(readFileSync(join(work, "verify.json"), "utf8")); } catch {}
-  return { code: r.status, verify };
+  let args = "";
+  try { args = readFileSync(join(work, "gitleaks.args"), "utf8"); } catch {}
+  return { code: r.status, verify, args };
 }
 
 test("factory-verify lehnt leere oder ungültige Prüfvorgaben ab", () => {
@@ -138,10 +152,37 @@ test("factory-verify: grün nur, wenn alle Checks bestehen", () => {
   const ok = verifyRepo('{"checks": {"lint": "true", "test": "echo ok"}}');
   assert.equal(ok.code, 0);
   assert.equal(ok.verify.ok, true);
-  assert.equal(ok.verify.results.length, 2);
+  assert.equal(ok.verify.results.length, 3);
   const bad = verifyRepo('{"checks": {"lint": "true", "test": "exit 3"}}');
   assert.equal(bad.code, 1);
   assert.equal(bad.verify.ok, false);
+});
+
+const CHECKS = '{"checks": {"test": "true"}}';
+
+test("factory-verify: Schlüsselsuche läuft immer, nur über die Branch-Commits und geschwärzt", () => {
+  const r = verifyRepo(CHECKS);
+  assert.equal(r.code, 0);
+  assert.equal(r.verify.results[0].name, "secrets");
+  assert.ok(r.args.includes("origin/main..HEAD"));
+  assert.ok(r.args.includes("--redact"));
+  assert.ok(r.args.includes("--ignore-gitleaks-allow"));
+});
+
+test("factory-verify: Fund, Scanfehler, fehlendes gitleaks und geänderte Ausnahmen sind rot", () => {
+  const cases: [string, VerifyOpts][] = [
+    ["Fund", { gitleaks: "exit 1" }],
+    ["git-Fehler trotz Exit 0", { gitleaks: 'echo "7:00AM ERR [git] fatal"; exit 0' }],
+    ["gitleaks fehlt", { gitleaks: null }],
+    ["gitleaksignore im Branch", { branchFile: ".gitleaksignore" }],
+    ["gitleaks.toml im Branch", { branchFile: ".gitleaks.toml" }],
+  ];
+  for (const [name, opts] of cases) {
+    const r = verifyRepo(CHECKS, opts);
+    assert.equal(r.code, 1, name);
+    assert.equal(r.verify.ok, false, name);
+    assert.notEqual(r.verify.results[0].exit, 0, name);
+  }
 });
 
 // ---------- Auswertung eines beendeten Laufs (GitHub und Docker simuliert) ----------
