@@ -287,6 +287,63 @@ test("factory-checkout läuft nach einem Abbruch mitten im Konflikt weiter", () 
   assert.equal(g(repo, "rev-parse", "HEAD"), head);
 });
 
+test("factory-checkout läuft trotz uncommitteter Reste eines abgebrochenen Laufs", () => {
+  for (const phase of ["check", "build", "accept"]) {
+    const { repo, g, run } = checkoutRepo();
+    const write = (file: string, text: string) => writeFileSync(join(repo, file), text);
+    const save = (text: string) => { write("f", text); g(repo, "add", "f"); g(repo, "commit", "-qm", text); };
+    save("alt");
+    g(repo, "push", "-q", "origin", "main");
+    run("build");
+    save("gepusht");
+    g(repo, "push", "-q", "-u", "origin", "factory/1");
+    // Lokal und GitHub laufen auseinander, der Checkout muss die Datei also überschreiben
+    g(repo, "reset", "-q", "--hard", "main");
+    save("lokal");
+    write("f", "uncommittet");
+    write("neu", "untracked");
+    execFileSync("bash", [CHECKOUT, "factory/1", "main", phase], { cwd: repo });
+    assert.equal(readFileSync(join(repo, "f"), "utf8"), "gepusht", phase);
+    assert.equal(g(repo, "show", "stash@{0}:f"), "uncommittet", phase);
+    assert.equal(g(repo, "show", "stash@{0}^3:neu"), "untracked", phase);
+  }
+});
+
+test("factory-checkout: die Prüfung sieht keine uncommitteten Reste, der Bau behält sie ohne Branchwechsel", () => {
+  const { repo, g, commit, run } = checkoutRepo();
+  run("build");
+  commit("lokal");
+  writeFileSync(join(repo, "neu"), "halbfertig");
+  execFileSync("bash", [CHECKOUT, "factory/1", "main", "build"], { cwd: repo });
+  assert.equal(readFileSync(join(repo, "neu"), "utf8"), "halbfertig");
+  execFileSync("bash", [CHECKOUT, "factory/1", "main", "check"], { cwd: repo });
+  assert.equal(g(repo, "status", "--porcelain"), "");
+  assert.match(g(repo, "stash", "list"), /factory-checkout/);
+});
+
+test("factory-checkout verkraftet add -N, verwaiste Sperren und sichert aufgelöste Konflikte", () => {
+  for (const phase of ["check", "build", "accept"]) {
+    const { repo, g, run } = checkoutRepo();
+    const write = (file: string, text: string) => writeFileSync(join(repo, file), text);
+    const save = (text: string) => { write("f", text); g(repo, "add", "f"); g(repo, "commit", "-qm", text); };
+    run("build");
+    save("branch");
+    g(repo, "push", "-q", "-u", "origin", "factory/1");
+    g(repo, "checkout", "-q", "main");
+    save("main");
+    g(repo, "checkout", "-q", "factory/1");
+    assert.throws(() => g(repo, "merge", "-q", "main"));
+    write("f", "aufgeloest");
+    g(repo, "add", "f");
+    write("neu", "vorgemerkt");
+    g(repo, "add", "-N", "neu");
+    write(".git/index.lock", "");
+    execFileSync("bash", [CHECKOUT, "factory/1", "main", phase], { cwd: repo });
+    assert.equal(g(repo, "status", "--porcelain"), "", phase);
+    assert.equal(g(repo, "show", "stash@{0}:f"), "aufgeloest", phase);
+  }
+});
+
 // ---------- Auswertung eines beendeten Laufs (GitHub und Docker simuliert) ----------
 
 import { finish } from "./main.ts";
