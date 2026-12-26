@@ -19,24 +19,37 @@ discarded() {
 # Reste eines Abbruchs mitten im Konflikt, sonst scheitert jeder weitere Checkout
 git merge --abort 2>/dev/null || true
 git rebase --abort 2>/dev/null || true
+if [ -n "$(git ls-files --unmerged)" ]; then git reset --quiet; fi
+
+# Uncommittete Reste eines abgebrochenen Laufs zur Seite legen (git stash), nicht wegwerfen
+stash() {
+  if [ -n "$(git status --porcelain)" ]; then
+    echo "[factory] Uncommittete Änderungen eines früheren Laufs liegen jetzt in git stash"
+    git -c user.name=factory -c user.email=factory@localhost stash push --quiet --include-untracked -m "factory-checkout: Reste vor Phase $PHASE auf $(git rev-parse --short HEAD)"
+  fi
+}
+# Im Bau bleiben die Reste liegen, solange der Checkout sie nicht überschreiben müsste
+checkout() { git checkout --quiet "$@" 2>/dev/null || { stash; git checkout --quiet "$@"; }; }
+# Prüfung und Abnahme beurteilen nur Committetes
+if [ "$PHASE" != "build" ]; then stash; fi
 
 pushed=""
 if git ls-remote --exit-code --heads origin "$BRANCH" >/dev/null 2>&1; then pushed=1; fi
 
 # Die Prüfung ändert nichts: aktueller Stand von GitHub, lokale Commits bleiben unberührt
 if [ "$PHASE" = "check" ]; then
-  if [ -n "$pushed" ]; then git checkout --quiet --detach "origin/$BRANCH"; else git checkout --quiet --detach "origin/$DEFAULT_BRANCH"; fi
+  if [ -n "$pushed" ]; then checkout --detach "origin/$BRANCH"; else checkout --detach "origin/$DEFAULT_BRANCH"; fi
 elif [ -n "$pushed" ]; then
   if [ "$PHASE" != "accept" ] && has "$local_ref" && git merge-base --is-ancestor "$tracking" "$local_ref" && ! discarded; then
-    git checkout --quiet "$BRANCH"
+    checkout "$BRANCH"
   else
-    git checkout --quiet -B "$BRANCH" "origin/$BRANCH"
+    checkout -B "$BRANCH" "origin/$BRANCH"
   fi
   # Die Abnahme startet immer mit genau dem gepushten Stand, ohne Reste früherer Läufe
   if [ "$PHASE" = "accept" ]; then git reset --quiet --hard "origin/$BRANCH" && git clean -ffdxq; fi
 # Noch nie gepusht (kein Tracking-Ref; sonst wurde der Branch auf GitHub gelöscht) und eigene Commits
 elif has "$local_ref" && ! has "$tracking" && [ -n "$(git rev-list -n 1 "origin/$DEFAULT_BRANCH..$local_ref")" ]; then
-  git checkout --quiet "$BRANCH"
+  checkout "$BRANCH"
 else
-  git checkout --quiet -B "$BRANCH" "origin/$DEFAULT_BRANCH"
+  checkout -B "$BRANCH" "origin/$DEFAULT_BRANCH"
 fi

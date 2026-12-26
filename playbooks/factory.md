@@ -116,5 +116,5 @@ Zwischenstände meldest du in dieser Phase nicht. Am Ende meldest du genau einma
 Die erste Nachricht sagt dir den **Modus**:
 - **Fortsetzung nach Antwort:** Die Antwort ist verbindlich. Baue die gewählte Option und nichts darüber hinaus. Verweist sie auf eine neue oder geänderte Spec, hole den Standard-Branch in deinen Branch (`git fetch` und `git merge origin/<standard-branch>`).
 - **Änderungswunsch zum offenen PR:** Auf demselben Branch weiterarbeiten, Wunsch umsetzen, Tests erneut (`verifying`), pushen, `built` mit derselben PR-URL melden. Keinen zweiten PR öffnen.
-- **Erneuter Versuch nach Fehler:** Lies den letzten Fehlerkommentar und den Hinweis des Menschen, mach dort weiter.
+- **Erneuter Versuch nach Fehler:** Lies den letzten Fehlerkommentar und den Hinweis des Menschen, mach dort weiter. Uncommittete Reste des früheren Laufs können in `git stash list` liegen (`factory-checkout`); sieh sie dir an, bevor du neu baust.
 - Commits auf dem Branch bleiben erhalten. Nie force-pushen.
