@@ -251,6 +251,42 @@ test("factory-checkout verwirft den lokalen Stand, wenn der Branch auf GitHub ge
   assert.equal(run("build"), main);
 });
 
+test("factory-checkout bringt auf GitHub zurückgesetzte Commits nicht wieder", () => {
+  const { repo, g, commit, run } = checkoutRepo();
+  run("build");
+  const good = commit("good");
+  g(repo, "push", "-q", "-u", "origin", "factory/1");
+  commit("bad");
+  g(repo, "push", "-q", "origin", "factory/1");
+  execFileSync("git", ["-C", join(repo, "..", "remote"), "update-ref", "refs/heads/factory/1", good]);
+  assert.equal(run("build"), good);
+});
+
+test("factory-checkout: die Prüfung sieht den aktuellen Stand, ohne lokale Commits zu verlieren", () => {
+  const { repo, g, commit, run } = checkoutRepo();
+  run("build");
+  const unpushed = commit("lokal");
+  g(repo, "checkout", "-q", "main");
+  const newMain = commit("neue spec");
+  g(repo, "push", "-q", "origin", "main");
+  assert.equal(run("check"), newMain);
+  assert.equal(run("build"), unpushed);
+});
+
+test("factory-checkout läuft nach einem Abbruch mitten im Konflikt weiter", () => {
+  const { repo, g, run } = checkoutRepo();
+  const write = (text: string) => { writeFileSync(join(repo, "f"), text); g(repo, "add", "f"); g(repo, "commit", "-qm", text); };
+  run("build");
+  write("branch");
+  const head = g(repo, "rev-parse", "HEAD");
+  g(repo, "checkout", "-q", "main");
+  write("main");
+  g(repo, "checkout", "-q", "factory/1");
+  assert.throws(() => g(repo, "merge", "-q", "main"));
+  execFileSync("bash", [CHECKOUT, "factory/1", "main", "build"], { cwd: repo });
+  assert.equal(g(repo, "rev-parse", "HEAD"), head);
+});
+
 // ---------- Auswertung eines beendeten Laufs (GitHub und Docker simuliert) ----------
 
 import { finish } from "./main.ts";
