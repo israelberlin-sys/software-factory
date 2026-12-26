@@ -16,18 +16,28 @@ discarded() {
   return 1
 }
 
-# Reste eines Abbruchs mitten im Konflikt, sonst scheitert jeder weitere Checkout
-git merge --abort 2>/dev/null || true
-git rebase --abort 2>/dev/null || true
-if [ -n "$(git ls-files --unmerged)" ]; then git reset --quiet; fi
+# Verwaiste Sperren eines gekillten Containers. Den alten Container entfernt der Runner vor dem Start.
+git_dir=$(git rev-parse --git-dir)
+rm -f "$git_dir/index.lock" "$git_dir/HEAD.lock" "$git_dir/refs/stash.lock"
 
 # Uncommittete Reste eines abgebrochenen Laufs zur Seite legen (git stash), nicht wegwerfen
 stash() {
   if [ -n "$(git status --porcelain)" ]; then
+    local head
+    head=$(git rev-parse --short HEAD)
+    # reset löst Konflikt- und "add -N"-Einträge auf, an denen stash sonst scheitert
+    git reset --quiet
+    git -c user.name=factory -c user.email=factory@localhost stash push --quiet --include-untracked -m "factory-checkout: Reste vor Phase $PHASE auf $head"
     echo "[factory] Uncommittete Änderungen eines früheren Laufs liegen jetzt in git stash"
-    git -c user.name=factory -c user.email=factory@localhost stash push --quiet --include-untracked -m "factory-checkout: Reste vor Phase $PHASE auf $(git rev-parse --short HEAD)"
   fi
 }
+
+# Abbruch mitten im Merge oder Rebase: erst sichern (auch schon aufgelöste Dateien), dann abbrechen
+if [ -n "$(git ls-files --unmerged)" ] || [ -e "$git_dir/MERGE_HEAD" ] || [ -d "$git_dir/rebase-merge" ] || [ -d "$git_dir/rebase-apply" ]; then
+  stash
+  git merge --abort 2>/dev/null || true
+  git rebase --abort 2>/dev/null || true
+fi
 # Im Bau bleiben die Reste liegen, solange der Checkout sie nicht überschreiben müsste
 checkout() { git checkout --quiet "$@" 2>/dev/null || { stash; git checkout --quiet "$@"; }; }
 # Prüfung und Abnahme beurteilen nur Committetes
