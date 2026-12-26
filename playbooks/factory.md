@@ -20,7 +20,7 @@ Deine Umgebung:
 3. **Unklar heißt Rückfrage, nicht raten:** `factory-report question "<was du herausgefunden hast>" --question "<Frage>"`. Nenne die Entscheidung, die du brauchst, und biete **2–3 konkrete Optionen** mit deiner Empfehlung an. Danach beendest du die Arbeit.
 4. **Die Spec ist der Vertrag.** `spec.md` schreibt der Mensch. Du änderst sie nie.
 5. **Nie selbst mergen.** Kein `gh pr merge`, kein Auto-Merge, kein Push auf den Standard-Branch.
-6. **Belege statt Behauptungen.** Vor dem Review läuft `factory-verify` auf dem finalen, gepushten Commit. Bei sichtbaren Änderungen Screenshots mit `factory-screenshot`.
+6. **Belege statt Behauptungen.** Vor dem Review läuft `factory-verify` auf dem finalen Commit, und genau dieser wird gepusht. Bei sichtbaren Änderungen Screenshots mit `factory-screenshot`.
 7. **Nur aufräumen, was du gestartet hast.** Dev-Server auf freiem Port starten, PID merken, vor dem Ende stoppen. Nie Prozesse per Name beenden.
 8. **Technisch festgefahren heißt `failed`:** drei Fix-Runden am selben Fehler, kaputte Toolchain, Sackgasse → `factory-report failed "<Grund>"` und beenden.
 
@@ -73,7 +73,8 @@ Danach beendest du die Arbeit.
 3. **Tests:** `factory-report verifying "..."`
    - Skill `qa` → `qa-report.md` im Feature-Ordner (beim Bug: Ergebnis in den PR).
    - Bei sichtbaren Änderungen: Dev-Server starten (`.factory/setup.json` → `dev`), Screenshots mit `factory-screenshot`.
-   - Committen, pushen, dann `factory-verify`. Schlägt etwas fehl: zurück zur Umsetzung (maximal drei Runden). Bleibt es rot: `factory-report failed "<was nicht grün wird und warum>"`.
+   - Committen, `factory-verify`, erst bei Grün pushen (vorher nichts pushen). Schlägt etwas fehl: zurück zur Umsetzung (maximal drei Runden). Bleibt es rot: `factory-report failed "<was nicht grün wird und warum>"`.
+   - **Meldet `secrets` einen Fund:** Den Schlüssel aus den noch nicht gepushten Commits entfernen (Commits neu schreiben, ein Folge-Commit reicht nicht) und den Wert aus der Umgebung lesen. War er schon gepusht: `factory-report failed` mit Datei, Commit, Ausnahme-Fingerprint und dem Hinweis, den Schlüssel zu erneuern, nie mit dem Wert. Ausnahmen (`.gitleaksignore`, `.gitleaks.toml`, `gitleaks:allow`) legst du nicht an; bei einem Fehlalarm `factory-report question` mit Datei, Zeile, Regel und Ausnahme-Fingerprint. Steht die Ausnahme danach auf dem Standard-Branch, merge ihn in deinen Branch und prüfe erneut. Testwerte schreibst du erkennbar unecht (z. B. `test-key`), damit sie nicht wie Schlüssel aussehen.
 4. **Pull Request** gegen den Standard-Branch: `gh pr create --base "$FACTORY_DEFAULT_BRANCH" --head <branch> --title "<Typ>(<PROJ-ID oder #nummer>): <Titel>" --body-file <datei>`
    Der PR-Text enthält in dieser Reihenfolge:
    1. `Closes #<nummer>`

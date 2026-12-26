@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# Stellt im Repo-Ordner den Branch eines Jobs her (vom entrypoint aufgerufen, nach `git fetch`).
+#   factory-checkout <branch> <standard-branch> <phase>
+# Gepusht wird erst nach grünem factory-verify. Deshalb überleben ungepushte Commits eines früheren
+# Laufs den Neustart, außer in der Abnahme.
+set -euo pipefail
+BRANCH="$1" DEFAULT_BRANCH="$2" PHASE="$3"
+local_ref="refs/heads/$BRANCH" tracking="refs/remotes/origin/$BRANCH"
+has() { git rev-parse -q --verify "$1^{commit}" >/dev/null; }
+# Enthält der lokale Stand etwas, das schon gepusht war und auf GitHub zurückgesetzt wurde?
+discarded() {
+  local sha
+  for sha in $(git reflog show --format=%H "$tracking" 2>/dev/null); do
+    if git merge-base --is-ancestor "$sha" "$local_ref" && ! git merge-base --is-ancestor "$sha" "$tracking"; then return 0; fi
+  done
+  return 1
+}
+
+# Reste eines Abbruchs mitten im Konflikt, sonst scheitert jeder weitere Checkout
+git merge --abort 2>/dev/null || true
+git rebase --abort 2>/dev/null || true
+
+pushed=""
+if git ls-remote --exit-code --heads origin "$BRANCH" >/dev/null 2>&1; then pushed=1; fi
+
+# Die Prüfung ändert nichts: aktueller Stand von GitHub, lokale Commits bleiben unberührt
+if [ "$PHASE" = "check" ]; then
+  if [ -n "$pushed" ]; then git checkout --quiet --detach "origin/$BRANCH"; else git checkout --quiet --detach "origin/$DEFAULT_BRANCH"; fi
+elif [ -n "$pushed" ]; then
+  if [ "$PHASE" != "accept" ] && has "$local_ref" && git merge-base --is-ancestor "$tracking" "$local_ref" && ! discarded; then
+    git checkout --quiet "$BRANCH"
+  else
+    git checkout --quiet -B "$BRANCH" "origin/$BRANCH"
+  fi
+  # Die Abnahme startet immer mit genau dem gepushten Stand, ohne Reste früherer Läufe
+  if [ "$PHASE" = "accept" ]; then git reset --quiet --hard "origin/$BRANCH" && git clean -ffdxq; fi
+# Noch nie gepusht (kein Tracking-Ref; sonst wurde der Branch auf GitHub gelöscht) und eigene Commits
+elif has "$local_ref" && ! has "$tracking" && [ -n "$(git rev-list -n 1 "origin/$DEFAULT_BRANCH..$local_ref")" ]; then
+  git checkout --quiet "$BRANCH"
+else
+  git checkout --quiet -B "$BRANCH" "origin/$DEFAULT_BRANCH"
+fi

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Führt die Pflicht-Checks aus .factory/setup.json auf dem aktuellen Commit aus
-# und schreibt das Ergebnis nach /work/verify.json und /work/verify.md.
+# Führt die Schlüsselsuche (gitleaks, immer) und die Pflicht-Checks aus .factory/setup.json
+# auf dem aktuellen Commit aus und schreibt das Ergebnis nach /work/verify.json und /work/verify.md.
 # Der Runner akzeptiert einen Bau nur, wenn verify.json grün ist und zum gepushten Commit passt.
 #
 #   factory-verify            (im Repo-Ordner aufrufen, ohne uncommittete Änderungen)
@@ -9,7 +9,7 @@ set -uo pipefail
 WORKDIR="${FACTORY_WORK:-/work}"
 cd "${1:-$WORKDIR/repo}"
 if [ -n "$(git status --porcelain)" ]; then
-  echo "Es gibt uncommittete Änderungen. Erst committen und pushen, dann prüfen." >&2
+  echo "Es gibt uncommittete Änderungen. Erst committen, dann prüfen, dann pushen." >&2
   exit 2
 fi
 if [ ! -f .factory/setup.json ]; then
@@ -26,14 +26,58 @@ fi
 SHA=$(git rev-parse HEAD)
 RESULTS="[]"; FAILED=0
 MD="| Check | Befehl | Ergebnis |\n|---|---|---|\n"
+
+record() { # Name, Befehl, Exit-Code, Ausgabe
+  local tail icon
+  tail=$(printf "%s" "$4" | tail -n 25)
+  if [ "$3" -eq 0 ]; then echo "  ✓ bestanden"; icon="✅"; else echo "  ✗ fehlgeschlagen (Exit $3)"; printf "%s\n" "$tail"; icon="❌ Exit $3"; FAILED=1; fi
+  MD+="| $1 | \`$2\` | $icon |\n"
+  RESULTS=$(jq --arg n "$1" --arg c "$2" --argjson e "$3" --arg t "$tail" '. + [{name:$n, cmd:$c, exit:$e, tail:$t}]' <<<"$RESULTS")
+}
+
+# Schlüsselsuche, fest eingebaut und unabhängig von setup.json. Geprüft werden nur die Commits des
+# Branches, damit Altfunde auf dem Standard-Branch keinen Bau blockieren; ohne Basis die ganze Historie.
+# Die Ausgabe landet in verify.json, deshalb immer --redact.
+scan_secrets() {
+  local base="origin/${FACTORY_DEFAULT_BRANCH:-}" range="HEAD" changed report err code file
+  # Eine Ausnahmedatei, die nur im Arbeitsordner liegt (ignoriert), läse gitleaks trotzdem
+  for file in .gitleaks.toml .gitleaksignore; do
+    if [ -e "$file" ] && ! git cat-file -e "HEAD:$file" 2>/dev/null; then
+      echo "$file liegt im Arbeitsordner, ist aber nicht committet. Ausnahmen pflegt nur der Mensch auf dem Standard-Branch."
+      return 2
+    fi
+  done
+  if [ -n "${FACTORY_DEFAULT_BRANCH:-}" ] && git rev-parse -q --verify "$base^{commit}" >/dev/null; then
+    range="$base..HEAD"
+    # Ausnahmen pflegt der Mensch auf dem Standard-Branch, nicht der Branch, der geprüft wird
+    changed=$(git diff --name-only "$base...HEAD" -- .gitleaks.toml .gitleaksignore) || { echo "Vergleich mit $base fehlgeschlagen."; return 2; }
+    if [ -n "$changed" ]; then
+      printf 'Der Branch ändert Ausnahmen der Schlüsselsuche, das darf nur der Mensch auf dem Standard-Branch:\n%s\n' "$changed"
+      return 2
+    fi
+  fi
+  # Ausgegeben werden nur Regel, Ort und Fingerprint, nie die Fundzeile: --redact schwärzt je Fund nur
+  # dessen eigenen Wert, ein zweiter Schlüssel in derselben Zeile stünde im Klartext da.
+  # remerge: auch was erst beim Auflösen eines Merge-Konflikts dazukam. --text: auch "binäre" Dateien.
+  err=$(mktemp)
+  report=$(LC_ALL=C gitleaks git --no-banner --no-color --redact --ignore-gitleaks-allow \
+    --report-format=json --report-path=- --log-opts="--diff-merges=remerge --text $range" . 2>"$err")
+  code=$?
+  cat "$err"
+  jq -r '.[]? | "Fund: \(.RuleID) in \(.File):\(.StartLine), Commit \(.Commit[0:8]), Ausnahme-Fingerprint \(.File):\(.RuleID):\(.StartLine)"' <<<"$report" || code=2
+  # gitleaks endet bei einem git-Fehler mit 0 ("0 commits scanned"): ERR-Zeilen gelten als Fehler
+  if [ $code -eq 0 ] && grep -q " ERR " "$err"; then code=2; fi
+  rm -f "$err"
+  return $code
+}
+
+echo "▶ secrets: gitleaks"
+OUT=$(scan_secrets); record secrets "gitleaks git (Commits des Branches)" $? "$OUT"
+
 while IFS=$'\t' read -r NAME CMD; do
   [ -z "$NAME" ] && continue
   echo "▶ $NAME: $CMD"
-  OUT=$(bash -lc "$CMD" </dev/null 2>&1); CODE=$?
-  TAIL=$(printf "%s" "$OUT" | tail -n 25)
-  if [ $CODE -eq 0 ]; then echo "  ✓ bestanden"; ICON="✅"; else echo "  ✗ fehlgeschlagen (Exit $CODE)"; printf "%s\n" "$TAIL"; ICON="❌ Exit $CODE"; FAILED=1; fi
-  MD+="| $NAME | \`$CMD\` | $ICON |\n"
-  RESULTS=$(jq --arg n "$NAME" --arg c "$CMD" --argjson e $CODE --arg t "$TAIL" '. + [{name:$n, cmd:$c, exit:$e, tail:$t}]' <<<"$RESULTS")
+  OUT=$(bash -lc "$CMD" </dev/null 2>&1); record "$NAME" "$CMD" $? "$OUT"
 done <<< "$CHECKS"
 
 jq -n --arg sha "$SHA" --argjson r "$RESULTS" --argjson ok $([ $FAILED -eq 0 ] && echo true || echo false) \
