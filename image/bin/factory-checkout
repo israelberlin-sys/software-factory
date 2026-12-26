@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Stellt im Repo-Ordner den Branch eines Jobs her (vom entrypoint aufgerufen, nach `git fetch`).
+#   factory-checkout <branch> <standard-branch> <phase>
+# Gepusht wird erst nach grünem factory-verify. Deshalb überleben ungepushte Commits eines früheren
+# Laufs den Neustart, außer in der Abnahme.
+set -euo pipefail
+BRANCH="$1" DEFAULT_BRANCH="$2" PHASE="$3"
+local_ref="refs/heads/$BRANCH" tracking="refs/remotes/origin/$BRANCH"
+has() { git rev-parse -q --verify "$1^{commit}" >/dev/null; }
+
+if git ls-remote --exit-code --heads origin "$BRANCH" >/dev/null 2>&1; then
+  if [ "$PHASE" != "accept" ] && has "$local_ref" && git merge-base --is-ancestor "origin/$BRANCH" "$local_ref"; then
+    git checkout --quiet "$BRANCH"
+  else
+    git checkout --quiet -B "$BRANCH" "origin/$BRANCH"
+  fi
+  # Die Abnahme startet immer mit genau dem gepushten Stand, ohne Reste früherer Läufe
+  if [ "$PHASE" = "accept" ]; then git reset --quiet --hard "origin/$BRANCH" && git clean -ffdxq; fi
+# Noch nie gepusht (kein Tracking-Ref; sonst wurde der Branch auf GitHub gelöscht) und eigene Commits
+elif has "$local_ref" && ! has "$tracking" && [ -n "$(git rev-list -n 1 "origin/$DEFAULT_BRANCH..$local_ref")" ]; then
+  git checkout --quiet "$BRANCH"
+else
+  git checkout --quiet -B "$BRANCH" "origin/$DEFAULT_BRANCH"
+fi
