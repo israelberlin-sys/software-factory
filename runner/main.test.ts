@@ -351,6 +351,9 @@ import { finish } from "./main.ts";
 type Call = { cmd: string[]; stdin: string };
 const calls: Call[] = [];
 let headSha = "abc1234";
+let protectedPaths: string[] | undefined;
+let changed: { filename: string; previous_filename?: string }[] = [];
+let setupError = "";
 (globalThis as any).Bun = {
   spawn(cmd: string[], opts: any) {
     const call: Call = { cmd, stdin: "" };
@@ -358,10 +361,16 @@ let headSha = "abc1234";
     let out = "";
     if (cmd[0] === "gh" && cmd[1] === "issue" && cmd[2] === "view") out = JSON.stringify(issue([]));
     if (cmd[0] === "gh" && cmd[1] === "api" && String(cmd[2]).includes("/git/ref/heads/")) out = headSha + "\n";
+    const path = String(cmd[2]);
+    if (cmd[1] === "api" && path === "repos/a/b") out = JSON.stringify({ default_branch: "main" });
+    if (cmd[1] === "api" && path.includes("/contents/.factory/setup.json"))
+      out = JSON.stringify({ content: Buffer.from(JSON.stringify({ protected: protectedPaths })).toString("base64") });
+    if (cmd[1] === "api" && path.includes("/compare/")) out = JSON.stringify({ files: changed });
     if (cmd[0] === "gh" && cmd[1] === "pr" && cmd[2] === "diff") out = "src/app/page.tsx\n";
+    const err = path.includes("/contents/.factory/setup.json") ? setupError : "";
     return {
-      stdout: new Blob([out]).stream(), stderr: new Blob([""]).stream(), kill() {},
-      exited: (async () => { if (opts.stdin instanceof Blob) call.stdin = await opts.stdin.text(); return 0; })(),
+      stdout: new Blob([out]).stream(), stderr: new Blob([err]).stream(), kill() {},
+      exited: (async () => { if (opts.stdin instanceof Blob) call.stdin = await opts.stdin.text(); return err ? 1 : 0; })(),
     };
   },
 };
@@ -398,6 +407,42 @@ test("Bau mit grünen Checks auf dem gepushten Commit geht in die Abnahme", asyn
   assert.equal(r.metric.status, "accepting");
   assert.equal(r.failedComment, "");
 });
+
+for (const [titel, files, status] of [
+  ["freie Datei", [{ filename: "src/a.ts" }], "accepting"],
+  ["geschützte Datei", [{ filename: "risk/a.py" }], "failed"],
+  ["aus dem Schutz verschoben", [{ filename: "src/a.py", previous_filename: "risk/a.py" }], "failed"],
+  ["zu viele Dateien", Array.from({ length: 300 }, (_, i) => ({ filename: `src/${i}` })), "failed"],
+] as const) {
+  test(`Geschützte Pfade: ${titel}`, async () => {
+    protectedPaths = ["^risk/"];
+    changed = [...files];
+    const verify = JSON.stringify({ sha: headSha, ok: true, results: [{ name: "lint", exit: 0 }] });
+    const r = await finishRun("build", { "status.json": '{"status":"accepting","pr":"https://x/pull/1"}', "verify.json": verify, "claude.jsonl": result() });
+    protectedPaths = undefined;
+    assert.equal(r.metric.status, status);
+  });
+}
+
+test("Geschützte Pfade: in der Abnahme nachgeschoben", async () => {
+  protectedPaths = ["^risk/"];
+  changed = [{ filename: "risk/a.py" }];
+  const r = await finishRun("accept", { "status.json": '{"status":"review"}', "claude.jsonl": result() });
+  protectedPaths = undefined;
+  assert.equal(r.metric.status, "failed");
+});
+
+for (const [titel, fehler, status] of [
+  ["ohne setup.json", "gh: Not Found (HTTP 404)", "review"],
+  ["API-Fehler mit 404 im Text", "gh: rate limit, request 40404 (HTTP 403)", "failed"],
+] as const) {
+  test(`Geschützte Pfade: ${titel}`, async () => {
+    setupError = fehler;
+    const r = await finishRun("accept", { "status.json": '{"status":"review"}', "claude.jsonl": result() });
+    setupError = "";
+    assert.equal(r.metric.status, status);
+  });
+}
 
 test("Abnahme mit gemeldetem Erfolg, aber CLI-Fehler zählt als Fehlschlag", async () => {
   const r = await finishRun("accept", { "status.json": '{"status":"review"}', "claude.jsonl": result({ is_error: true }) }, 1);
