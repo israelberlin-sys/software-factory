@@ -396,6 +396,34 @@ async function launch(cfg: Config, repo: string, issue: Issue, phase: Phase, mod
   log("job:started", { repo, issue: issue.number, phase, mode, container: name });
 }
 
+/**
+ * Geschützte Pfade: `protected` (reguläre Ausdrücke) in .factory/setup.json auf dem Standard-Branch.
+ * Der geprüfte Branch kann die Liste nicht ändern. Alles Unklare ist ein Fehler.
+ */
+async function protectedProblem(repo: string, head: string): Promise<string | null> {
+  try {
+    const info = JSON.parse(await gh(["api", `repos/${repo}`]));
+    const base: string = info.default_branch;
+    let setup: any = {};
+    try {
+      const file = JSON.parse(await gh(["api", `repos/${repo}/contents/.factory/setup.json?ref=${base}`]));
+      setup = JSON.parse(Buffer.from(file.content, "base64").toString("utf8"));
+    } catch (e) {
+      if (!String(e).includes("404")) throw e;
+    }
+    if (setup.protected === undefined) return null;
+    const patterns = (setup.protected as string[]).map((p) => new RegExp(p));
+    const diff = JSON.parse(await gh(["api", `repos/${repo}/compare/${base}...${head}`]));
+    // Die API nennt höchstens 300 Dateien: ab dort ist die Liste nicht vollständig
+    if (diff.files.length >= 300) return "Zu viele geänderte Dateien, um die geschützten Pfade zu prüfen.";
+    const names: string[] = diff.files.flatMap((f: any) => [f.filename, f.previous_filename].filter(Boolean));
+    const hits = names.filter((n) => patterns.some((p) => p.test(n)));
+    return hits.length ? `Der Branch ändert geschützte Pfade: ${hits.slice(0, 20).join(", ")}` : null;
+  } catch (e) {
+    return `Die geschützten Pfade ließen sich nicht prüfen: ${redact(String(e)).slice(0, 300)}`;
+  }
+}
+
 /** Nach einem Bau-Lauf: Sind die Pflicht-Checks auf genau dem gepushten Stand grün und ist die Spec unverändert? */
 async function checkBuild(repo: string, issue: number, dir: string, prUrl?: string): Promise<string | null> {
   const verify = readJobJson(join(dir, "verify.json"));
@@ -406,6 +434,8 @@ async function checkBuild(repo: string, issue: number, dir: string, prUrl?: stri
   try { head = (await gh(["api", `repos/${repo}/git/ref/heads/factory/${issue}`, "--jq", ".object.sha"])).trim(); } catch {}
   if (!head) return `Der Branch \`factory/${issue}\` wurde nicht gepusht.`;
   if (verify.sha !== head) return `Die Checks liefen auf \`${String(verify.sha).slice(0, 7)}\`, gepusht ist aber \`${head.slice(0, 7)}\`. Nach dem letzten Commit muss \`factory-verify\` erneut laufen.`;
+  const blocked = await protectedProblem(repo, head);
+  if (blocked) return blocked;
   if (prUrl) {
     try {
       const files = (await gh(["pr", "diff", prUrl, "--name-only"])).split("\n");
