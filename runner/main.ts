@@ -403,13 +403,15 @@ async function launch(cfg: Config, repo: string, issue: Issue, phase: Phase, mod
 async function protectedProblem(repo: string, head: string): Promise<string | null> {
   try {
     const info = JSON.parse(await gh(["api", `repos/${repo}`]));
-    const base: string = info.default_branch;
+    // Über die SHA des Branches lesen: Ein gleichnamiger Tag darf den Vergleichsstand nicht verschieben
+    const base = (await gh(["api", `repos/${repo}/git/ref/heads/${info.default_branch}`, "--jq", ".object.sha"])).trim();
+    if (!base) throw new Error("Standard-Branch nicht gefunden");
     let setup: any = {};
     try {
       const file = JSON.parse(await gh(["api", `repos/${repo}/contents/.factory/setup.json?ref=${base}`]));
       setup = JSON.parse(Buffer.from(file.content, "base64").toString("utf8"));
     } catch (e) {
-      if (!String(e).includes("404")) throw e;
+      if (!String(e).includes("(HTTP 404)")) throw e;
     }
     if (setup.protected === undefined) return null;
     const patterns = (setup.protected as string[]).map((p) => new RegExp(p));
@@ -424,14 +426,23 @@ async function protectedProblem(repo: string, head: string): Promise<string | nu
   }
 }
 
+async function branchHead(repo: string, issue: number): Promise<string> {
+  try { return (await gh(["api", `repos/${repo}/git/ref/heads/factory/${issue}`, "--jq", ".object.sha"])).trim(); } catch { return ""; }
+}
+
+/** Die Abnahme hat dieselben Schreibrechte wie der Bau: den Stand, der ins Review geht, erneut prüfen. */
+async function checkAccepted(repo: string, issue: number): Promise<string | null> {
+  const head = await branchHead(repo, issue);
+  return head ? protectedProblem(repo, head) : `Der Branch \`factory/${issue}\` ist nicht lesbar.`;
+}
+
 /** Nach einem Bau-Lauf: Sind die Pflicht-Checks auf genau dem gepushten Stand grün und ist die Spec unverändert? */
 async function checkBuild(repo: string, issue: number, dir: string, prUrl?: string): Promise<string | null> {
   const verify = readJobJson(join(dir, "verify.json"));
   if (!verify || verify.ok !== true || !Array.isArray(verify.results) || verify.results.length === 0) {
     return "Die Pflicht-Checks wurden nicht ausgeführt oder sind nicht grün (`factory-verify`).";
   }
-  let head = "";
-  try { head = (await gh(["api", `repos/${repo}/git/ref/heads/factory/${issue}`, "--jq", ".object.sha"])).trim(); } catch {}
+  const head = await branchHead(repo, issue);
   if (!head) return `Der Branch \`factory/${issue}\` wurde nicht gepusht.`;
   if (verify.sha !== head) return `Die Checks liefen auf \`${String(verify.sha).slice(0, 7)}\`, gepusht ist aber \`${head.slice(0, 7)}\`. Nach dem letzten Commit muss \`factory-verify\` erneut laufen.`;
   const blocked = await protectedProblem(repo, head);
@@ -463,6 +474,7 @@ async function finish(cfg: Config, c: Container, reason?: string) {
   if (!problem && !(status.status && endStates[c.phase].includes(status.status))) problem = "Der Lauf hat kein Ergebnis gemeldet.";
   if (!problem && (c.exitCode !== 0 || result.is_error)) problem = `Claude Code wurde mit einem Fehler beendet (Exit-Code ${c.exitCode}).`;
   if (!problem && c.phase === "build" && status.status === "accepting") problem = await checkBuild(c.repo, c.issue, dir, status.pr);
+  if (!problem && c.phase === "accept" && status.status === "review") problem = await checkAccepted(c.repo, c.issue);
   const ended = !problem;
   const metricStatus = ended ? (status.status === "review" && status.unresolved ? "unresolved" : status.status) : "failed";
 

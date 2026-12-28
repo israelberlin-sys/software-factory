@@ -353,6 +353,7 @@ const calls: Call[] = [];
 let headSha = "abc1234";
 let protectedPaths: string[] | undefined;
 let changed: { filename: string; previous_filename?: string }[] = [];
+let setupError = "";
 (globalThis as any).Bun = {
   spawn(cmd: string[], opts: any) {
     const call: Call = { cmd, stdin: "" };
@@ -366,9 +367,10 @@ let changed: { filename: string; previous_filename?: string }[] = [];
       out = JSON.stringify({ content: Buffer.from(JSON.stringify({ protected: protectedPaths })).toString("base64") });
     if (cmd[1] === "api" && path.includes("/compare/")) out = JSON.stringify({ files: changed });
     if (cmd[0] === "gh" && cmd[1] === "pr" && cmd[2] === "diff") out = "src/app/page.tsx\n";
+    const err = path.includes("/contents/.factory/setup.json") ? setupError : "";
     return {
-      stdout: new Blob([out]).stream(), stderr: new Blob([""]).stream(), kill() {},
-      exited: (async () => { if (opts.stdin instanceof Blob) call.stdin = await opts.stdin.text(); return 0; })(),
+      stdout: new Blob([out]).stream(), stderr: new Blob([err]).stream(), kill() {},
+      exited: (async () => { if (opts.stdin instanceof Blob) call.stdin = await opts.stdin.text(); return err ? 1 : 0; })(),
     };
   },
 };
@@ -418,6 +420,26 @@ for (const [titel, files, status] of [
     const verify = JSON.stringify({ sha: headSha, ok: true, results: [{ name: "lint", exit: 0 }] });
     const r = await finishRun("build", { "status.json": '{"status":"accepting","pr":"https://x/pull/1"}', "verify.json": verify, "claude.jsonl": result() });
     protectedPaths = undefined;
+    assert.equal(r.metric.status, status);
+  });
+}
+
+test("Geschützte Pfade: in der Abnahme nachgeschoben", async () => {
+  protectedPaths = ["^risk/"];
+  changed = [{ filename: "risk/a.py" }];
+  const r = await finishRun("accept", { "status.json": '{"status":"review"}', "claude.jsonl": result() });
+  protectedPaths = undefined;
+  assert.equal(r.metric.status, "failed");
+});
+
+for (const [titel, fehler, status] of [
+  ["ohne setup.json", "gh: Not Found (HTTP 404)", "review"],
+  ["API-Fehler mit 404 im Text", "gh: rate limit, request 40404 (HTTP 403)", "failed"],
+] as const) {
+  test(`Geschützte Pfade: ${titel}`, async () => {
+    setupError = fehler;
+    const r = await finishRun("accept", { "status.json": '{"status":"review"}', "claude.jsonl": result() });
+    setupError = "";
     assert.equal(r.metric.status, status);
   });
 }
