@@ -4,7 +4,8 @@ Die Umsetzung ist fertig, alles liegt lokal auf `factory/$ISSUE`. Jetzt die Bele
 
 1. Steht im Verlauf eine Antwort oder ein Hinweis des Menschen oder ein Befund der letzten Abnahme, der noch nicht umgesetzt ist: zuerst das.
 2. Alles committen, dann `factory-verify` im Repo-Ordner.
-   - Rot: Fehler beheben, committen, erneut `factory-verify` (höchstens drei Runden). Bleibt es rot: `factory-report failed "<was nicht grün wird und warum>"` und beenden.
+   - Das ist der volle Testlauf, vorher keinen zusätzlichen starten. Ausnahme: Eine E2E-Suite, die nicht in `.factory/setup.json` unter `checks` steht, läuft direkt davor einmal ganz.
+   - Rot: Fehler mit den betroffenen Tests beheben, committen, erneut `factory-verify` (höchstens drei Runden). Bleibt es rot: `factory-report failed "<was nicht grün wird und warum>"` und beenden.
    - **Meldet `secrets` einen Fund:** Den Schlüssel aus den noch nicht gepushten Commits entfernen (Commits neu schreiben, ein Folge-Commit reicht nicht) und den Wert aus der Umgebung lesen. War er schon gepusht: `factory-report failed` mit Datei, Commit, Ausnahme-Fingerprint und dem Hinweis, den Schlüssel zu erneuern, nie mit dem Wert. Ausnahmen (`.gitleaksignore`, `.gitleaks.toml`, `gitleaks:allow`) legst du nicht an; bei einem Fehlalarm `factory-report question` mit Datei, Zeile, Regel und Ausnahme-Fingerprint. Steht die Ausnahme danach auf dem Standard-Branch, merge ihn in deinen Branch und prüfe erneut.
 3. **Erst jetzt pushen:** `git push -u origin factory/$ISSUE`. Ein Hook lehnt jeden Stand ab, auf dem `factory-verify` nicht grün war. Nie umgehen, nie force-pushen.
 4. Bei sichtbaren Änderungen: App starten (`.factory/setup.json` → `dev`, freier Port, PID merken, danach stoppen) und Screenshots mit `factory-screenshot`.

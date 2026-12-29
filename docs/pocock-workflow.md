@@ -50,7 +50,7 @@ Der Agent-Token braucht wie bisher Contents, Issues und Pull requests.
 - **Die Zerlegung in Tickets** entscheidet der Agent und schreibt sie zur Info ins Issue. Tickets haben kein Label und schließen sich beim Merge. Wird der Pull Request verworfen, schließt du sie von Hand.
 - **Den Issue-Text während eines Laufs nicht ändern.** Er ist die Spec, der Runner stoppt sonst mit Hinweis. Ergänzungen als Kommentar. Wartet die Factory auf dich, darfst du ihn ändern, dein Kommentar danach bestätigt ihn. Der neue Text läuft dann wieder durch Prüfung und Zerlegung.
 - **Gepusht wird erst nach grünem `factory-verify`.** Ein Git-Hook im Container lehnt alles andere ab. Eigene Git-Hooks des Projekts (z. B. husky) laufen im Bau deshalb nicht, es zählt, was in `.factory/setup.json` unter `checks` steht.
-- **Ein Umsetzer zur Zeit,** passend zu 4 GB und 1,5 CPUs je Container. Große Specs können das Zeitlimit des Laufs erreichen. Ein Kommentar setzt beim unterbrochenen Schritt fort, fertige Tickets bleiben erhalten.
+- **Ein Umsetzer zur Zeit,** passend zu 4 GB und 2 CPUs je Container. Große Specs können das Zeitlimit des Laufs erreichen. Ein Kommentar setzt beim unterbrochenen Schritt fort, fertige Tickets bleiben erhalten.
 - **`/retro`** sieht nur Sessions auf deinem Rechner, nicht den Bau auf dem Server. Dafür gibt es `factory-improve`.
 - **Vergleich:** `metrics.jsonl` führt den Workflow je Lauf im Feld `workflow`.
 - **Zurück:** Label nicht mehr setzen.

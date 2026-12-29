@@ -44,6 +44,9 @@ if [ "$PHASE" != "check" ] && [ -f .factory/setup.json ]; then
 fi
 
 export FACTORY_DEFAULT_BRANCH="$DEFAULT_BRANCH"
+# Volle Prüfläufe dauern länger als die üblichen 10 Minuten. Darüber schiebt Claude Code den Befehl in den
+# Hintergrund, und der Agent wartet blind. Der Agent darf deshalb bis zu 30 Minuten im Vordergrund anfordern.
+export BASH_MAX_TIMEOUT_MS=1800000
 log "Starte Claude Code ($MODEL, Phase: $PHASE, Workflow: $WORKFLOW) für $REPO#$ISSUE auf $BRANCH"
 # Playbook: eigenes pro Workflow, sonst das allgemeine
 PLAYBOOK="/factory/workflows/$WORKFLOW/playbook.md"

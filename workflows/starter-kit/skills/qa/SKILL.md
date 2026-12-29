@@ -21,7 +21,7 @@ If `docs/stack.md` does not exist, derive the stack from the repo (manifests, co
 ## Workflow
 
 ### 1. Automated tests first
-Run the checks from `.factory/setup.json` (and E2E tests if the stack has them). Failures are regressions → severity High.
+Run lint, typecheck and the tests affected by the change (single files or names, including E2E tests of the touched pages and of code that uses what you changed). Failures are regressions → severity High. Do **not** run the full suite here: it runs once at the very end, with `factory-verify` (see playbook).
 
 ### 2. Test every acceptance criterion
 Start the dev server (`.factory/setup.json` → `dev`) on a free port, test each AK-x and EC-x and mark pass/fail. Test at 375px and 1440px for UI features.
@@ -35,7 +35,7 @@ Start the dev server (`.factory/setup.json` → `dev`) on a free port, test each
 ### 4. Write tests
 - Unit tests for non-trivial logic that is not covered yet
 - E2E test per passing acceptance criterion if the stack has an E2E framework (one test per AK, named after the PROJ-ID)
-- All tests green
+- New and affected tests green
 
 ### 5. Screenshots
 For every changed page or state: `factory-screenshot http://localhost:<port>/<path> <name> "<what to look at>"`. Keep the Markdown lines for the PR.

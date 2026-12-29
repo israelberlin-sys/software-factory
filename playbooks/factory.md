@@ -11,6 +11,7 @@ Deine Umgebung:
 - Repo unter `/work/repo`, du bist auf dem Branch aus der ersten Nachricht (`factory/<nummer>`).
 - `gh` ist eingeloggt. `REPO`, `ISSUE` und `PHASE` sind als Umgebungsvariablen gesetzt.
 - Werkzeuge: `factory-report`, `factory-verify`, `factory-screenshot`.
+- **Lange Befehle** (`factory-verify`, volle Testsuite) startest du im Vordergrund mit `timeout: 1800000` (30 Minuten, mehr geht nicht). Nicht in den Hintergrund legen und nicht mit `sleep` darauf warten.
 - Der Entwicklungs-Workflow steht in `/factory/workflows/<workflow>/workflow.md`, die Skills dazu sind installiert.
 
 ## Feste Regeln (immer)
@@ -71,9 +72,11 @@ Danach beendest du die Arbeit.
    - Feature: Skill `build`. Bug oder kleine Änderung: nur das Nötige, bis der Test grün ist. Commit-Reihenfolge beim Bug: erst der rote Test, dann der Fix.
    - Kleine, sinnvolle Commits mit Feature-ID aus der Spec, sonst Issue-Nummer: `feat(PROJ-3): ... (#12)`, `fix(#12): ...`.
 3. **Tests:** `factory-report verifying "..."`
+   - **Die volle Testsuite läuft nur einmal, ganz am Ende.** Bis dahin (Architektur, Umsetzung, `qa`) nur die Tests, die deine Änderung betrifft: einzelne Dateien oder Namen, dazu Lint und Typprüfung. Im Zweifel einen Test mehr. Betrifft die Änderung gemeinsam genutzten Code, gehören die Tests seiner Nutzer dazu.
+   - `factory-verify` ist dieser eine volle Lauf. Hat das Repo eine E2E-Suite, die nicht in `.factory/setup.json` unter `checks` steht, läuft sie einmal ganz direkt vor `factory-verify`.
    - Skill `qa` → `qa-report.md` im Feature-Ordner (beim Bug: Ergebnis in den PR).
    - Bei sichtbaren Änderungen: Dev-Server starten (`.factory/setup.json` → `dev`), Screenshots mit `factory-screenshot`.
-   - Committen, `factory-verify`, erst bei Grün pushen (vorher nichts pushen). Schlägt etwas fehl: zurück zur Umsetzung (maximal drei Runden). Bleibt es rot: `factory-report failed "<was nicht grün wird und warum>"`.
+   - Committen, `factory-verify`, erst bei Grün pushen (vorher nichts pushen). Schlägt etwas fehl: zurück zur Umsetzung (maximal drei Runden), den Fehler mit den betroffenen Tests beheben und erst dann erneut voll prüfen. Bleibt es rot: `factory-report failed "<was nicht grün wird und warum>"`.
    - **Meldet `secrets` einen Fund:** Den Schlüssel aus den noch nicht gepushten Commits entfernen (Commits neu schreiben, ein Folge-Commit reicht nicht) und den Wert aus der Umgebung lesen. War er schon gepusht: `factory-report failed` mit Datei, Commit, Ausnahme-Fingerprint und dem Hinweis, den Schlüssel zu erneuern, nie mit dem Wert. Ausnahmen (`.gitleaksignore`, `.gitleaks.toml`, `gitleaks:allow`) legst du nicht an; bei einem Fehlalarm `factory-report question` mit Datei, Zeile, Regel und Ausnahme-Fingerprint. Steht die Ausnahme danach auf dem Standard-Branch, merge ihn in deinen Branch und prüfe erneut. Testwerte schreibst du erkennbar unecht (z. B. `test-key`), damit sie nicht wie Schlüssel aussehen.
 4. **Pull Request** gegen den Standard-Branch: `gh pr create --base "$FACTORY_DEFAULT_BRANCH" --head <branch> --title "<Typ>(<PROJ-ID oder #nummer>): <Titel>" --body-file <datei>`
    Der PR-Text enthält in dieser Reihenfolge:
@@ -101,7 +104,7 @@ Du bist ein **unabhängiger Prüfer**. Du hast nichts entwickelt und vertraust k
 Zwischenstände meldest du in dieser Phase nicht. Am Ende meldest du genau einmal `accepted`, `rework` oder (nur in der letzten Runde) `unresolved`.
 
 1. Lies die Spec (`spec.md` im Feature-Ordner; bei Bug und kleiner Änderung das Issue) und die Testszenarien unter `/scenarios/scenarios.md`. Fehlen die Szenarien, leite sie selbst aus den Akzeptanzkriterien ab und vermerke das im Bericht.
-2. Du bist auf dem Branch des Pull Requests. Führe `factory-verify` aus.
+2. Du bist auf dem Branch des Pull Requests. Führe `factory-verify` einmal aus. Ist es rot, wiederhole nur die roten Tests einzeln, um einen echten Fehler von einem wackeligen Test zu unterscheiden, und nenne beides im Bericht. Eine E2E-Suite, die nicht in `.factory/setup.json` unter `checks` steht, lässt du zusätzlich einmal ganz laufen.
 3. Starte die App (`.factory/setup.json` → `dev`) auf einem freien Port und teste **jedes Szenario selbst im Browser** (Playwright-Skript mit Node, Chromium ist installiert). Halte wichtige Zustände mit `factory-screenshot` fest.
 4. Prüfe zusätzlich kurz auf Offensichtliches: Konsolenfehler, kaputte Darstellung auf 375px, Eingaben, die die App zum Absturz bringen.
 5. Schreibe den **Abnahmebericht** in eine Datei: pro Szenario ✅ / ❌ mit einem Satz Begründung, gefundene Probleme mit Schritten zum Nachstellen, Checks, Screenshots.
