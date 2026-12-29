@@ -21,7 +21,7 @@ If `docs/stack.md` does not exist, derive the stack from the repo (manifests, co
 ## Workflow
 
 ### 1. Automated tests first
-Run lint, typecheck and the tests affected by the change (single files or names, including E2E tests of the touched pages and of code that uses what you changed). Failures are regressions → severity High. Do **not** run the full suite here: it runs once at the very end, with `factory-verify` (see playbook).
+Run lint, typecheck and the tests affected by the change (single files or names, including E2E tests of the touched pages and of code that uses what you changed, unless `docs/stack.md` excludes E2E from the factory). Failures are regressions → severity High. Do **not** run the full suite here: it runs once at the very end, with `factory-verify` (see playbook).
 
 ### 2. Test every acceptance criterion
 Start the dev server (`.factory/setup.json` → `dev`) on a free port, test each AK-x and EC-x and mark pass/fail. Test at 375px and 1440px for UI features.
@@ -34,7 +34,7 @@ Start the dev server (`.factory/setup.json` → `dev`) on a free port, test each
 
 ### 4. Write tests
 - Unit tests for non-trivial logic that is not covered yet
-- E2E test per passing acceptance criterion if the stack has an E2E framework (one test per AK, named after the PROJ-ID)
+- E2E test per passing acceptance criterion if the stack has an E2E framework (one test per AK, named after the PROJ-ID). If `docs/stack.md` excludes E2E from the factory, write them but do not run them here
 - New and affected tests green
 
 ### 5. Screenshots
@@ -51,7 +51,7 @@ Use [template.md](template.md): each AK/EC with result, bugs with severity and r
 
 ## Decision
 - **READY:** no Critical or High bugs → `features/INDEX.md` status `Approved`
-- **NOT READY:** fix (back to implementing) or, after three rounds, report honestly in the PR with assessment "Bitte genau prüfen"
+- **NOT READY:** fix (back to implementing) or, after three rounds, report honestly in the PR with assessment "Bitte genau prüfen". Red checks or a red E2E suite are never handed over this way: that is `factory-report failed` (see playbook)
 
 ## Bug Mode (for bug issues and small changes titled "Änderung:")
 No feature folder needed. Verify the failing test is now green, test the reported scenario manually, run regression on related features. Put the result into the PR body instead of a qa-report.md.
