@@ -92,10 +92,10 @@ Zwischenstände meldest du in dieser Phase nicht. Am Ende meldest du genau einma
 Gilt nur für eine E2E-Suite außerhalb von `checks` und nur für einen Test, den der PR nicht betrifft. Für `checks` gibt es keine Ausnahme. So belegst du den Altfehler:
 
 1. Alle selbst gestarteten Server stoppen, sonst testest du versehentlich den Stand des PRs.
-2. `git fetch origin`, dann `B="$(mktemp -d)/base"; git worktree add --detach "$B" "origin/$FACTORY_DEFAULT_BRANCH"`. Nie das lokale `main` oder `master` nehmen, es ist veraltet.
+2. `git fetch origin`, dann `B="$(mktemp -d)/base"; git worktree add --detach "$B" "origin/$FACTORY_DEFAULT_BRANCH"; echo "$B"`. Pfad merken, die Variable gilt nur in diesem Aufruf. Nie das lokale `main` oder `master` nehmen, es ist veraltet.
 3. Dort den `install`-Befehl aus `.factory/setup.json` ausführen und den Test zweimal laufen lassen, mit `CI=1`, damit kein fremder Server mitbenutzt wird. Baut er auf anderen Tests auf, dort die ganze Suite laufen lassen.
 4. Nur wenn er beide Male an derselben Prüfung mit demselben Fehler scheitert wie im PR, zählt er nicht gegen den PR. Nenne ihn mit Commit und beiden Ausgaben im PR, in der Abnahme im Bericht.
-5. `git worktree remove --force "$B"`
+5. `git worktree remove --force <pfad>`
 
 Kein Beleg sind Fehler der Umgebung (Abhängigkeit, Browser, Server oder Variable fehlt, Suite startet nicht). Ohne Beleg gilt der Test als nicht bestanden.
 

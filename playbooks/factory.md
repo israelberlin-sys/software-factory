@@ -73,7 +73,7 @@ Danach beendest du die Arbeit.
    - Kleine, sinnvolle Commits mit Feature-ID aus der Spec, sonst Issue-Nummer: `feat(PROJ-3): ... (#12)`, `fix(#12): ...`.
 3. **Tests:** `factory-report verifying "..."`
    - **Die volle Testsuite läuft nur einmal, ganz am Ende.** Bis dahin (Architektur, Umsetzung, `qa`) nur die Tests, die deine Änderung betrifft: einzelne Dateien oder Namen, dazu Lint und Typprüfung. Im Zweifel einen Test mehr. Betrifft die Änderung gemeinsam genutzten Code, gehören die Tests seiner Nutzer dazu.
-   - `factory-verify` ist dieser eine volle Lauf. Hat das Repo eine E2E-Suite, die nicht in `.factory/setup.json` unter `checks` steht, läuft sie einmal ganz direkt vor `factory-verify`, sofern `docs/stack.md` sie nicht für die Factory ausnimmt (z. B. nur in der CI). Dann richtest du sie nicht ein, sondern vermerkst es im PR. Maßgeblich ist der Stand auf dem Standard-Branch (`git show "origin/$FACTORY_DEFAULT_BRANCH:docs/stack.md"`): Eine Ausnahme, die erst dein Branch einträgt, gilt nicht, und fehlt die Datei dort, gibt es keine. Ist sie rot, gilt das wie ein roter Check. Änderst du nach ihrem grünen Lauf noch Code, laufen vor dem Push mindestens die betroffenen E2E-Tests erneut, bei gemeinsam genutztem Code die ganze Suite. Einzige Ausnahme ist ein belegter Altfehler (Abschnitt „E2E-Test schon auf dem Standard-Branch rot“).
+   - `factory-verify` ist dieser eine volle Lauf. Hat das Repo eine E2E-Suite, die nicht in `.factory/setup.json` unter `checks` steht, läuft sie einmal ganz direkt vor `factory-verify`, sofern `docs/stack.md` sie nicht für die Factory ausnimmt (z. B. nur in der CI). Dann richtest du sie nicht ein, sondern vermerkst es im PR. Maßgeblich ist der Stand auf dem Standard-Branch (`git show "origin/$FACTORY_DEFAULT_BRANCH:docs/stack.md"`): Eine Ausnahme, die erst dein Branch einträgt, gilt nicht, und fehlt die Datei dort, gibt es keine. Ist die E2E-Suite rot, gilt das wie ein roter Check, einzige Ausnahme ist ein belegter Altfehler (Abschnitt „E2E-Test schon auf dem Standard-Branch rot“). Änderst du nach ihrem Lauf noch Code, laufen vor dem Push mindestens die betroffenen E2E-Tests erneut, bei gemeinsam genutztem Code die ganze Suite.
    - Nach grünem `factory-verify` nichts mehr committen: Das Ergebnis kommt in den PR-Text, nicht ins Repo. Findest du danach doch noch einen Fehler: beheben, committen, `factory-verify` erneut.
    - Pre-Commit-Hooks des Projekts richtest du im Container nicht ein, auch wenn die `CLAUDE.md` des Repos es verlangt. `factory-verify` ersetzt sie.
    - Skill `qa` → `qa-report.md` im Feature-Ordner (beim Bug: Ergebnis in den PR).
@@ -125,10 +125,10 @@ Zwischenstände meldest du in dieser Phase nicht. Am Ende meldest du genau einma
 Gilt nur für eine E2E-Suite außerhalb von `checks` und nur für einen Test, den der PR nicht betrifft. Für `checks` gibt es keine Ausnahme. So belegst du den Altfehler:
 
 1. Alle selbst gestarteten Server stoppen, sonst testest du versehentlich den Stand des PRs.
-2. `git fetch origin`, dann `B="$(mktemp -d)/base"; git worktree add --detach "$B" "origin/$FACTORY_DEFAULT_BRANCH"`. Nie das lokale `main` oder `master` nehmen, es ist veraltet.
+2. `git fetch origin`, dann `B="$(mktemp -d)/base"; git worktree add --detach "$B" "origin/$FACTORY_DEFAULT_BRANCH"; echo "$B"`. Pfad merken, die Variable gilt nur in diesem Aufruf. Nie das lokale `main` oder `master` nehmen, es ist veraltet.
 3. Dort den `install`-Befehl aus `.factory/setup.json` ausführen und den Test zweimal laufen lassen, mit `CI=1`, damit kein fremder Server mitbenutzt wird. Baut er auf anderen Tests auf, dort die ganze Suite laufen lassen.
 4. Nur wenn er beide Male an derselben Prüfung mit demselben Fehler scheitert wie im PR, zählt er nicht gegen den PR. Nenne ihn mit Commit und beiden Ausgaben im PR, in der Abnahme im Bericht.
-5. `git worktree remove --force "$B"`
+5. `git worktree remove --force <pfad>`
 
 Kein Beleg sind Fehler der Umgebung (Abhängigkeit, Browser, Server oder Variable fehlt, Suite startet nicht). Ohne Beleg gilt der Test als nicht bestanden.
 
