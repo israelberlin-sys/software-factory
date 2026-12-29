@@ -355,6 +355,7 @@ let protectedPaths: string[] | undefined;
 let changed: { filename: string; previous_filename?: string }[] = [];
 let setupError = "";
 let openIssues: any[] = [];
+let labelError = "";
 (globalThis as any).Bun = {
   spawn(cmd: string[], opts: any) {
     const call: Call = { cmd, stdin: "" };
@@ -370,7 +371,7 @@ let openIssues: any[] = [];
       out = JSON.stringify({ content: Buffer.from(JSON.stringify({ protected: protectedPaths })).toString("base64") });
     if (cmd[1] === "api" && path.includes("/compare/")) out = JSON.stringify({ files: changed });
     if (cmd[0] === "gh" && cmd[1] === "pr" && cmd[2] === "diff") out = "src/app/page.tsx\n";
-    const err = path.includes("/contents/.factory/setup.json") ? setupError : "";
+    const err = path.includes("/contents/.factory/setup.json") ? setupError : cmd[1] === "issue" && cmd[2] === "edit" ? labelError : "";
     return {
       stdout: new Blob([out]).stream(), stderr: new Blob([err]).stream(), kill() {},
       exited: (async () => { if (opts.stdin instanceof Blob) call.stdin = await opts.stdin.text(); return err ? 1 : 0; })(),
@@ -522,8 +523,7 @@ test("Workflow: ein geänderter Text gilt erst, wenn ein Mensch den Lauf ausgel�
   pin(c, "alt", "pocock");
   assert.equal(pin(c, "neu", "factory:approved").changed, true);
   assert.equal(pin(c, "neu", "factory:accepting").changed, true);
-  assert.equal(pin(c, "neu", "factory:failed").changed, false);
-  assert.equal(pin(c, "neu", "factory:approved").changed, false);
+  assert.deepEqual(pin(c, "neu", "factory:failed"), { workflow: "pocock", changed: false, edited: true });
 });
 
 test("Workflow: eine kaputte Festlegung blockiert nichts, das Label entscheidet und ein Mensch bestätigt", () => {
@@ -602,6 +602,9 @@ test("Runner: geänderte Spec zwischen Prüfung und Bau startet nicht, ein Komme
   assert.equal(r.run, undefined);
   assert.match(r.comment, /failed:build -->[\s\S]*nicht gestartet/);
   const frei = [{ author: { login: "bot" }, body: "<!-- software-factory:failed:build -->", createdAt: "" }, { author: { login: "bot" }, body: "passt", createdAt: "" }];
+  labelError = "GitHub gestört";
+  assert.equal((await start(c, "failed", "neu", frei)).run, undefined);
+  labelError = "";
   assert.match((await start(c, "failed", "neu", frei)).run!, /WORKFLOW=pocock -e PHASE=check/);
   assert.match((await start(c, "failed", "neu", frei)).run!, /WORKFLOW=pocock -e PHASE=build/);
   const s = cfg();

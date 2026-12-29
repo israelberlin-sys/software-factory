@@ -196,8 +196,10 @@ export function pinWorkflow(cfg: Config, repo: string, issue: Issue): { workflow
     if (old === "unlesbar") writePin(cfg, repo, issue.number, { workflow, body: "" });
     return { workflow, changed: true, edited: false };
   }
-  writePin(cfg, repo, issue.number, { workflow, body });
-  return { workflow, changed: false, edited: !!old && (old === "unlesbar" || old.body !== body) };
+  const edited = !!old && (old === "unlesbar" || old.body !== body);
+  // Bei pocock gilt der neue Text erst, wenn das Issue wieder in der Prüfung steht (launch)
+  if (!(edited && workflow === "pocock")) writePin(cfg, repo, issue.number, { workflow, body });
+  return { workflow, changed: false, edited };
 }
 function writePin(cfg: Config, repo: string, n: number, pin: Pin) {
   const file = pinFile(cfg, repo, n);
@@ -453,6 +455,7 @@ async function launch(cfg: Config, repo: string, issue: Issue, phase: Phase, mod
   chownSync(scen, CONTAINER_UID, CONTAINER_UID);
   const scenarioMount = phase === "check" ? ["-v", `${scen}:/scenarios`] : phase === "accept" ? ["-v", `${scen}:/scenarios:ro`] : [];
   await setStage(repo, issue, status);
+  if (workflow === "pocock" && edited) writePin(cfg, repo, issue.number, { workflow, body: hash(issue.body ?? "") });
   await syncBoard(cfg, issue.url, status);
 
   const ghToken = await containerToken();
