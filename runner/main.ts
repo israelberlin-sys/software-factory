@@ -5,7 +5,7 @@
 
 import {
   appendFileSync, closeSync, constants, existsSync, fchownSync, fstatSync, mkdirSync, openSync, readFileSync, readSync,
-  rmSync, statSync, writeFileSync, writeSync, chownSync,
+  rmSync, statSync, writeFileSync, writeSync, chownSync, renameSync,
 } from "node:fs";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
@@ -65,6 +65,7 @@ const LEGACY: Record<string, string> = {
   verifying: "working", pr: "review", waiting: "question",
 };
 let CONTAINER_UID = 1001; // Nutzer im Job-Image, wird beim Start aus dem Image gelesen
+export const setContainerUid = (uid: number) => { CONTAINER_UID = uid; }; // für Tests
 /** GitHub-Login, unter dem die Factory kommentiert. Nur Marker dieses Logins zählen als Factory-Zustand. */
 let FACTORY_LOGIN = "";
 export const setFactoryLogin = (login: string) => { FACTORY_LOGIN = login; };
@@ -163,35 +164,55 @@ function setState(cfg: Config, repo: string, n: number, s: IssueState) {
 }
 
 // ---------- Workflow pro Issue ----------
-// Ein zusätzliches Label wählt den Workflow, ohne Label gilt der aus der Config. Festgelegt wird er beim
-// Start der Prüfung: Ein später gesetztes oder entferntes Label ändert ein laufendes Issue nicht.
+// Ein zusätzliches Label wählt den Workflow, ohne Label gilt der aus der Config. Entschieden wird bei einem
+// neuen oder abgelehnten Issue: Ein später gesetztes oder entferntes Label ändert ein laufendes Issue nicht.
 
 export const WORKFLOW_LABELS: Record<string, string> = { pocock: "pocock" };
 export const workflowByLabel = (cfg: Config, issue: { labels: { name: string }[] }) =>
   issue.labels.map((l) => WORKFLOW_LABELS[l.name]).find(Boolean) ?? cfg.workflow;
 
-/** `body` = Prüfsumme des Issue-Texts beim Start des letzten Laufs (bei pocock ist er die Spec) */
+/** `body` = Prüfsumme des geltenden Issue-Texts (bei pocock ist er die Spec) */
 type Pin = { workflow: string; body: string };
 const pinFile = (cfg: Config, repo: string, n: number) => join(cfg.dataDir, "state", `${repo.replace("/", "__")}__${n}.workflow.json`);
 const hash = (text: string) => createHash("sha256").update(text).digest("hex");
-function readPin(cfg: Config, repo: string, n: number): Pin | null {
+function readPin(cfg: Config, repo: string, n: number): Pin | "unlesbar" | null {
   try { return JSON.parse(readFileSync(pinFile(cfg, repo, n), "utf8")); }
-  catch (e: any) { if (e?.code === "ENOENT") return null; throw e; }
+  catch (e: any) { return e?.code === "ENOENT" ? null : "unlesbar"; }
 }
-/** Workflow für den nächsten Lauf. Ohne Festlegung (Issue aus der Zeit davor) gilt die Config, nicht das Label. */
-export function pinWorkflow(cfg: Config, repo: string, issue: Issue, phase: Phase): string {
-  const workflow = phase === "check" ? workflowByLabel(cfg, issue) : readPin(cfg, repo, issue.number)?.workflow ?? cfg.workflow;
+/**
+ * Workflow für den nächsten Lauf. Ohne Festlegung (Issue aus der Zeit davor) gilt die Config, nicht das Label.
+ * `changed` = der Issue-Text weicht vom geltenden ab. Neu gilt ein Text nur, wenn ein Mensch den Lauf ausgelöst hat
+ * (neues Issue oder Kommentar), nicht beim automatischen Übergang Prüfung → Bau → Abnahme.
+ */
+export function pinWorkflow(cfg: Config, repo: string, issue: Issue): { workflow: string; changed: boolean } {
+  const stage = stageOf(issue) ?? "new";
+  const old = readPin(cfg, repo, issue.number);
+  if (old === "unlesbar") log("workflow:unreadable", { repo, issue: issue.number });
+  const workflow = stage === "new" || stage === "rejected" || old === "unlesbar" ? workflowByLabel(cfg, issue) : old?.workflow ?? cfg.workflow;
+  const body = hash(issue.body ?? "");
+  const automatic = ["checking", "approved", "working", "accepting"].includes(stage);
+  if (automatic && old && (old === "unlesbar" || old.body !== body)) {
+    if (old === "unlesbar") writePin(cfg, repo, issue.number, { workflow, body: "" });
+    return { workflow, changed: true };
+  }
+  writePin(cfg, repo, issue.number, { workflow, body });
+  return { workflow, changed: false };
+}
+function writePin(cfg: Config, repo: string, n: number, pin: Pin) {
+  const file = pinFile(cfg, repo, n);
   mkdirSync(join(cfg.dataDir, "state"), { recursive: true });
-  writeFileSync(pinFile(cfg, repo, issue.number), JSON.stringify({ workflow, body: hash(issue.body ?? "") } satisfies Pin));
-  return workflow;
+  writeFileSync(`${file}.tmp`, JSON.stringify(pin));
+  renameSync(`${file}.tmp`, file);
 }
+
+const SPEC_CHANGED = "Der Text des Spec-Issues wurde geändert, ohne dass du danach etwas geschrieben hast. Er ist der Vertrag, nur der Mensch ändert ihn. Prüf den Text (Verlauf über „edited“) und schreib einen Kommentar, wenn er so gilt.";
 
 /** Bei pocock ist der Issue-Text die Spec. Agent und Mensch teilen sich ein Login, deshalb zählt jede Änderung während des Laufs. */
 async function specProblem(cfg: Config, repo: string, issue: number): Promise<string | null> {
   try {
     const { body } = JSON.parse(await gh(["issue", "view", String(issue), "-R", repo, "--json", "body"]));
-    if (hash(body ?? "") === readPin(cfg, repo, issue)?.body) return null;
-    return "Der Text des Spec-Issues wurde während des Laufs geändert. Er ist der Vertrag, nur der Mensch ändert ihn. Prüf den Text (Verlauf über „edited“) und schreib einen Kommentar, wenn er so gilt.";
+    const pin = readPin(cfg, repo, issue);
+    return pin && pin !== "unlesbar" && hash(body ?? "") === pin.body ? null : SPEC_CHANGED;
   } catch (e) {
     return `Der Text des Spec-Issues ließ sich nicht prüfen: ${redact(String(e)).slice(0, 300)}`;
   }
@@ -401,9 +422,20 @@ async function imageFor(cfg: Config, repo: string): Promise<string> {
 async function launch(cfg: Config, repo: string, issue: Issue, phase: Phase, mode: Mode, prUrl?: string, extra?: string) {
   const name = containerName(repo, issue.number);
   const dir = jobDir(cfg, repo, issue.number);
-  cfg = { ...cfg, workflow: pinWorkflow(cfg, repo, issue, phase) };
+  const { workflow, changed } = pinWorkflow(cfg, repo, issue);
+  cfg = { ...cfg, workflow };
   mkdirSync(dir, { recursive: true });
   chownSync(dir, CONTAINER_UID, CONTAINER_UID);
+  // Einstieg in image/pocock-build.sh. Bei Antwort und Wiederholung bleibt der Schritt stehen, bei dem der letzte Bau aufhörte.
+  if (workflow === "pocock" && phase === "build" && !["answer", "retry"].includes(mode))
+    writeJobFile(join(dir, "pocock-step"), mode === "new" ? "tickets" : "change");
+  if (workflow === "pocock" && changed) {
+    log("job:refused", { repo, issue: issue.number, phase, reason: "Spec-Issue geändert" });
+    await setStage(repo, issue, "failed");
+    await syncBoard(cfg, issue.url, "failed");
+    await comment(repo, issue.number, `failed:${phase}`, `### ⚠️ Der nächste Lauf wurde nicht gestartet\n\n**Grund:** ${SPEC_CHANGED}`);
+    return;
+  }
   for (const f of ["status.json", "verify.json", "verify.md"]) rmSync(join(dir, f), { force: true });
   writeJobFile(join(dir, "prompt.md"), buildPrompt(cfg, repo, issue, phase, mode, prUrl, extra));
 
@@ -428,7 +460,7 @@ async function launch(cfg: Config, repo: string, issue: Issue, phase: Phase, mod
     "--label", "software-factory=1", "--label", `sf.repo=${repo}`, "--label", `sf.issue=${issue.number}`, "--label", `sf.phase=${phase}`, "--label", `sf.mode=${mode}`, "--label", `sf.workflow=${cfg.workflow}`,
     ...agentLimits(cfg),
     "-e", `REPO=${repo}`, "-e", `ISSUE=${issue.number}`, "-e", `BRANCH=factory/${issue.number}`,
-    "-e", `MODEL=${cfg.model}`, "-e", `WORKFLOW=${cfg.workflow}`, "-e", `PHASE=${phase}`, "-e", `MODE=${mode}`,
+    "-e", `MODEL=${cfg.model}`, "-e", `WORKFLOW=${cfg.workflow}`, "-e", `PHASE=${phase}`,
     "-e", "GH_TOKEN", "-e", authVar, // Werte kommen aus der Umgebung, nicht aus der Kommandozeile
     "-v", `${dir}:/work`, ...scenarioMount,
     await imageFor(cfg, repo),
@@ -516,7 +548,7 @@ async function finish(cfg: Config, c: Container, reason?: string) {
   if (!problem && c.phase === "build" && status.status === "accepting") problem = await checkBuild(c.repo, c.issue, dir, status.pr);
   if (!problem && c.phase === "accept" && status.status === "review") problem = await checkAccepted(c.repo, c.issue);
   const workflow = c.workflow ?? cfg.workflow;
-  if (!problem && workflow === "pocock" && ["approved", "accepting", "review"].includes(status.status!)) problem = await specProblem(cfg, c.repo, c.issue);
+  if (workflow === "pocock") problem = [problem, await specProblem(cfg, c.repo, c.issue)].filter(Boolean).join(" ") || null;
   const ended = !problem;
   const metricStatus = ended ? (status.status === "review" && status.unresolved ? "unresolved" : status.status) : "failed";
 

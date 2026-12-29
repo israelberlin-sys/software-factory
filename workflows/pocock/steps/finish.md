@@ -2,7 +2,7 @@
 
 Die Umsetzung ist fertig, alles liegt lokal auf `factory/$ISSUE`. Jetzt die Belege, dann Push, Pull Request und Meldung.
 
-1. Steht im Verlauf eine Antwort oder ein Hinweis des Menschen, der noch nicht umgesetzt ist: zuerst das.
+1. Steht im Verlauf eine Antwort oder ein Hinweis des Menschen oder ein Befund der letzten Abnahme, der noch nicht umgesetzt ist: zuerst das.
 2. Alles committen, dann `factory-verify` im Repo-Ordner.
    - Rot: Fehler beheben, committen, erneut `factory-verify` (höchstens drei Runden). Bleibt es rot: `factory-report failed "<was nicht grün wird und warum>"` und beenden.
    - **Meldet `secrets` einen Fund:** Den Schlüssel aus den noch nicht gepushten Commits entfernen (Commits neu schreiben, ein Folge-Commit reicht nicht) und den Wert aus der Umgebung lesen. War er schon gepusht: `factory-report failed` mit Datei, Commit, Ausnahme-Fingerprint und dem Hinweis, den Schlüssel zu erneuern, nie mit dem Wert. Ausnahmen (`.gitleaksignore`, `.gitleaks.toml`, `gitleaks:allow`) legst du nicht an; bei einem Fehlalarm `factory-report question` mit Datei, Zeile, Regel und Ausnahme-Fingerprint. Steht die Ausnahme danach auf dem Standard-Branch, merge ihn in deinen Branch und prüfe erneut.
