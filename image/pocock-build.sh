@@ -100,7 +100,7 @@ implement() {
     return 1
   fi
   for n in $open; do
-    git log --first-parent --format=%s "origin/$FACTORY_DEFAULT_BRANCH..HEAD" | grep -cE "(Ticket #|ticket/)$n([^0-9]|\$)" >/dev/null || missing="$missing #$n"
+    git log --first-parent --format=%s "origin/$FACTORY_DEFAULT_BRANCH..refs/heads/$BRANCH" | grep -ciE "ticket[ /#]*$n([^0-9]|\$)" >/dev/null || missing="$missing #$n"
   done
   if [ -n "$missing" ]; then
     factory-report failed "Nach /implement-spec fehlen Tickets auf dem Branch:$missing. Ein Kommentar setzt dort fort."
@@ -115,12 +115,17 @@ change() {
 
 # Übrig gebliebene Worktrees der Sub-Agents stören Lint und Tests. Ihre Commits bleiben auf den Branches,
 # Uncommittetes kommt in den Stash. Lässt es sich nicht sichern, bleibt der Worktree stehen.
+save_rest() {
+  local s sha name; name=$(basename "$1")
+  s=$(git -C "$1" status --porcelain) && sha=$(git -C "$1" rev-parse HEAD) || return 1
+  # Commits ohne Branch wären nach dem Entfernen nicht mehr erreichbar
+  git -C "$1" symbolic-ref -q HEAD >/dev/null || git branch -f "rest/$name-${sha:0:7}" "$sha" || return 1
+  [ -z "$s" ] || git -C "$1" stash push -q -u -m "Rest aus $name"
+}
 save_worktrees() {
   git worktree prune
   git worktree list --porcelain | sed -n 's/^worktree //p' | tail -n +2 | while IFS= read -r w; do
-    if [ -n "$(git -C "$w" status --porcelain)" ]; then
-      git -C "$w" stash push -q -u -m "Rest aus $(basename "$w")" || { log "Worktree $w nicht gesichert, bleibt stehen"; continue; }
-    fi
+    save_rest "$w" || { log "Worktree $w nicht gesichert, bleibt stehen"; continue; }
     git worktree remove --force --force "$w" # zweimal: auch gesperrte
   done
 }
@@ -142,7 +147,7 @@ esac
 # result-Zeilen schreiben (Hintergrund-Agenten), die Kosten darin sind je Sitzung aufgelaufen.
 LAST=$(tail -n "+$((STEP_START + 1))" "$WORK/claude.jsonl" | jq -Rrs '[split("\n")[] | fromjson? | select(.type == "result")] | last.result // ""')
 TOTAL=$(jq -Rc 'fromjson? | select(.type == "result")' "$WORK/claude.jsonl" | jq -s -c --arg last "$LAST" '{type: "result", subtype: "factory-total",
-  is_error: (map(.is_error // false) | any), num_turns: (map(.num_turns // 0) | add // 0),
+  is_error: (to_entries | group_by(.value.session_id // .key) | map(last.value.is_error // false) | any), num_turns: (map(.num_turns // 0) | add // 0),
   duration_ms: (map(.duration_ms // 0) | add // 0), total_cost_usd: (to_entries | group_by(.value.session_id // .key) | map(map(.value.total_cost_usd // 0) | max) | add // 0),
   result: $last}')
 echo "$TOTAL" >> "$WORK/claude.jsonl"

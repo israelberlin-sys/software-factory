@@ -514,7 +514,7 @@ test("Workflow: spätere Labels ändern ein laufendes Issue nicht, nach einer Ab
 });
 
 test("Workflow: ein Issue ohne Festlegung bleibt beim Workflow der Config", () => {
-  assert.deepEqual(pin(cfg(), "B", "factory:approved", "pocock"), { workflow: "starter-kit", changed: false });
+  assert.deepEqual(pin(cfg(), "B", "factory:approved", "pocock"), { workflow: "starter-kit", changed: false, edited: false });
 });
 
 test("Workflow: ein geänderter Text gilt erst, wenn ein Mensch den Lauf ausgelöst hat", () => {
@@ -530,8 +530,8 @@ test("Workflow: eine kaputte Festlegung blockiert nichts, das Label entscheidet 
   const c = cfg();
   pin(c, "B", "pocock");
   writeFileSync(join(c.dataDir, "state", "a__b__7.workflow.json"), "");
-  assert.deepEqual(pin(c, "B", "factory:approved", "pocock"), { workflow: "pocock", changed: true });
-  assert.deepEqual(pin(c, "B", "factory:failed", "pocock"), { workflow: "pocock", changed: false });
+  assert.deepEqual(pin(c, "B", "factory:approved", "pocock"), { workflow: "pocock", changed: true, edited: false });
+  assert.deepEqual(pin(c, "B", "factory:failed", "pocock"), { workflow: "pocock", changed: false, edited: true });
 });
 
 for (const status of ["question", "failed", "accepting"]) {
@@ -595,16 +595,15 @@ test("Runner: pocock startet mit eigenem Workflow und Einstiegsschritt, der Stan
   assert.equal(standard.step, "");
 });
 
-test("Runner: geänderte Spec zwischen Prüfung und Bau startet nicht, ein Kommentar gibt sie frei", async () => {
+test("Runner: geänderte Spec zwischen Prüfung und Bau startet nicht, ein Kommentar schickt sie neu in die Prüfung", async () => {
   const c = cfg();
   await start(c, "new", "alt", [], "pocock");
   const r = await start(c, "approved", "neu");
   assert.equal(r.run, undefined);
   assert.match(r.comment, /failed:build -->[\s\S]*nicht gestartet/);
   const frei = [{ author: { login: "bot" }, body: "<!-- software-factory:failed:build -->", createdAt: "" }, { author: { login: "bot" }, body: "passt", createdAt: "" }];
-  const w = await start(c, "failed", "neu", frei);
-  assert.match(w.run!, /WORKFLOW=pocock -e PHASE=build/);
-  assert.equal(w.step, "tickets");
+  assert.match((await start(c, "failed", "neu", frei)).run!, /WORKFLOW=pocock -e PHASE=check/);
+  assert.match((await start(c, "failed", "neu", frei)).run!, /WORKFLOW=pocock -e PHASE=build/);
   const s = cfg();
   await start(s, "new", "alt");
   assert.match((await start(s, "approved", "neu")).run!, /WORKFLOW=starter-kit/);
@@ -640,7 +639,7 @@ function pocock(opts: { step?: string; subs?: string; open?: string; on?: Record
   mkdirSync(root);
   symlinkSync(join(import.meta.dirname, "..", "workflows"), join(root, "workflows"));
   symlinkSync(HOOKS, join(root, "hooks"));
-  execFileSync("git", ["init", "-q", "-b", "main"], { cwd: repo });
+  execFileSync("git", ["init", "-q", "-b", "factory/7"], { cwd: repo });
   execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "start"], { cwd: repo });
   execFileSync("git", ["update-ref", "refs/remotes/origin/feature/main", "HEAD"], { cwd: repo });
   execFileSync("git", ["config", "user.name", "t"], { cwd: repo });
@@ -682,7 +681,7 @@ for (const [step, steps] of [
 
 test("pocock: offene Tickets müssen auf dem Branch sein", () => {
   const merge = (n: number) => `git commit -q --allow-empty -m "merge: Ticket #${n} (#7)"`;
-  assert.deepEqual(pocock({ open: "8\n9", on: { implement: `${merge(8)}; ${merge(9)}` } }).steps, ["tickets", "implement", "finish"]);
+  assert.deepEqual(pocock({ open: "8\n9", on: { implement: `${merge(8)}; git commit -q --allow-empty -m "Merge ticket #9"` } }).steps, ["tickets", "implement", "finish"]);
   for (const r of [pocock({ open: "8\n9", on: { implement: `${merge(8)}; ${merge(99)}` } }), pocock({ open: "fehler" })]) {
     assert.deepEqual(r.steps, ["tickets", "implement"]);
     assert.match(r.read("status.json"), /failed/);
@@ -692,6 +691,9 @@ test("pocock: offene Tickets müssen auf dem Branch sein", () => {
 test("pocock: Kosten zählen je Sitzung einmal, ein Schritt ohne Ergebnis zeigt nicht das des vorigen", () => {
   const zeile = (c: number) => `echo '{"type":"result","session_id":"s","num_turns":1,"total_cost_usd":${c}}'`;
   assert.equal(pocock({ step: "finish", on: { finish: `${zeile(1)}; ${zeile(2)}` } }).total.total_cost_usd, 2.5);
+  const fehler = `echo '{"type":"result","session_id":"s","is_error":true}'`;
+  assert.equal(pocock({ step: "finish", on: { finish: `${fehler}; ${zeile(1)}` } }).total.is_error, false);
+  assert.equal(pocock({ step: "finish", on: { finish: `${zeile(1)}; ${fehler}` } }).total.is_error, true);
   const r = pocock({ on: { implement: 'sed -i.bak "\\$d" "$FACTORY_WORK/claude.jsonl"; exit 3' } });
   assert.equal(r.code, 3);
   assert.equal(r.total.result, "");
@@ -723,6 +725,15 @@ test("pocock: Worktrees der Sub-Agents stören die Checks nicht und sind vor dem
   assert.equal(execFileSync("git", ["worktree", "list"], { cwd: r.repo, encoding: "utf8" }).trim().split("\n").length, 1);
   assert.match(execFileSync("git", ["branch"], { cwd: r.repo, encoding: "utf8" }), /ticket\/8/);
   assert.match(execFileSync("git", ["stash", "show", "--include-untracked", "--name-only"], { cwd: r.repo, encoding: "utf8" }), /rest/);
+});
+
+test("pocock: Worktrees mit kaputtem Index bleiben stehen, Commits ohne Branch werden gesichert", () => {
+  const list = (r: { repo: string }) => execFileSync("git", ["worktree", "list"], { cwd: r.repo, encoding: "utf8" }).trim().split("\n").length;
+  const kaputt = pocock({ on: { implement: "git worktree add -q -b ticket/8 .claude/worktrees/8; echo x > .git/worktrees/8/index" } });
+  assert.equal(list(kaputt), 2);
+  const lose = pocock({ on: { implement: "git worktree add -q --detach .claude/worktrees/8; git -C .claude/worktrees/8 commit -q --allow-empty -m lose" } });
+  assert.equal(list(lose), 1);
+  assert.match(execFileSync("git", ["log", "--branches=rest/*", "--format=%s"], { cwd: lose.repo, encoding: "utf8" }), /lose/);
 });
 
 test("pre-push: nur der Job-Branch, nur der geprüfte Commit, nie überschreiben", () => {

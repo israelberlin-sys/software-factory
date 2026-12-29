@@ -183,8 +183,9 @@ function readPin(cfg: Config, repo: string, n: number): Pin | "unlesbar" | null 
  * Workflow für den nächsten Lauf. Ohne Festlegung (Issue aus der Zeit davor) gilt die Config, nicht das Label.
  * `changed` = der Issue-Text weicht vom geltenden ab. Neu gilt ein Text nur, wenn ein Mensch den Lauf ausgelöst hat
  * (neues Issue oder Kommentar), nicht beim automatischen Übergang Prüfung → Bau → Abnahme.
+ * `edited` = genau so ein neuer Text: Er muss erneut durch die Prüfung.
  */
-export function pinWorkflow(cfg: Config, repo: string, issue: Issue): { workflow: string; changed: boolean } {
+export function pinWorkflow(cfg: Config, repo: string, issue: Issue): { workflow: string; changed: boolean; edited: boolean } {
   const stage = stageOf(issue) ?? "new";
   const old = readPin(cfg, repo, issue.number);
   if (old === "unlesbar") log("workflow:unreadable", { repo, issue: issue.number });
@@ -193,10 +194,10 @@ export function pinWorkflow(cfg: Config, repo: string, issue: Issue): { workflow
   const automatic = ["checking", "approved", "working", "accepting"].includes(stage);
   if (automatic && old && (old === "unlesbar" || old.body !== body)) {
     if (old === "unlesbar") writePin(cfg, repo, issue.number, { workflow, body: "" });
-    return { workflow, changed: true };
+    return { workflow, changed: true, edited: false };
   }
   writePin(cfg, repo, issue.number, { workflow, body });
-  return { workflow, changed: false };
+  return { workflow, changed: false, edited: !!old && (old === "unlesbar" || old.body !== body) };
 }
 function writePin(cfg: Config, repo: string, n: number, pin: Pin) {
   const file = pinFile(cfg, repo, n);
@@ -205,7 +206,7 @@ function writePin(cfg: Config, repo: string, n: number, pin: Pin) {
   renameSync(`${file}.tmp`, file);
 }
 
-const SPEC_CHANGED = "Der Text des Spec-Issues wurde geändert, ohne dass du danach etwas geschrieben hast. Er ist der Vertrag, nur der Mensch ändert ihn. Prüf den Text (Verlauf über „edited“) und schreib einen Kommentar, wenn er so gilt.";
+const SPEC_CHANGED = "Der Text des Spec-Issues wurde geändert, während die Factory daran arbeitete. Er ist der Vertrag, nur der Mensch ändert ihn. Prüf den Text (Verlauf über „edited“) und schreib danach einen Kommentar, auch wenn du schon einen geschrieben hast. Die Factory prüft den neuen Text dann von vorn.";
 
 /** Bei pocock ist der Issue-Text die Spec. Agent und Mensch teilen sich ein Login, deshalb zählt jede Änderung während des Laufs. */
 async function specProblem(cfg: Config, repo: string, issue: number): Promise<string | null> {
@@ -422,7 +423,9 @@ async function imageFor(cfg: Config, repo: string): Promise<string> {
 async function launch(cfg: Config, repo: string, issue: Issue, phase: Phase, mode: Mode, prUrl?: string, extra?: string) {
   const name = containerName(repo, issue.number);
   const dir = jobDir(cfg, repo, issue.number);
-  const { workflow, changed } = pinWorkflow(cfg, repo, issue);
+  const { workflow, changed, edited } = pinWorkflow(cfg, repo, issue);
+  // Neue Spec: Prüfung, Testszenarien und Zerlegung gehören zum alten Text
+  if (workflow === "pocock" && edited && phase !== "check") { phase = "check"; mode = "answer"; extra = undefined; }
   cfg = { ...cfg, workflow };
   mkdirSync(dir, { recursive: true });
   chownSync(dir, CONTAINER_UID, CONTAINER_UID);
