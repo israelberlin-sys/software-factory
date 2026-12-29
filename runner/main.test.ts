@@ -147,7 +147,7 @@ function verifyRepo(setup: string | null, { gitleaks = "exit 0", branchFile, hid
   try { verify = JSON.parse(readFileSync(join(work, "verify.json"), "utf8")); } catch {}
   let args = "";
   try { args = readFileSync(join(work, "gitleaks.args"), "utf8"); } catch {}
-  return { code: r.status, verify, args, output: r.stdout + r.stderr + JSON.stringify(verify) };
+  return { work, code: r.status, verify, args, output: r.stdout + r.stderr + JSON.stringify(verify) };
 }
 
 test("factory-verify lehnt leere oder ungültige Prüfvorgaben ab", () => {
@@ -166,6 +166,14 @@ test("factory-verify: grün nur, wenn alle Checks bestehen", () => {
   const bad = verifyRepo('{"checks": {"lint": "true", "test": "exit 3"}}');
   assert.equal(bad.code, 1);
   assert.equal(bad.verify.ok, false);
+});
+
+test("factory-verify: ganze Ausgabe je Check im Log, der Pfad steht bei Rot dabei", () => {
+  const r = verifyRepo('{"checks": {"e2e/app": "for i in {1..60}; do echo Zeile-$i-; done; exit 1"}}');
+  assert.equal(r.code, 1);
+  assert.ok(!r.output.includes("Zeile-1-"));
+  assert.match(r.output, /verify-e2e_app\.log/);
+  assert.match(readFileSync(join(r.work, "verify-e2e_app.log"), "utf8"), /Zeile-1-\n/);
 });
 
 const CHECKS = '{"checks": {"test": "true"}}';

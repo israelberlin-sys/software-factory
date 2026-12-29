@@ -3,6 +3,7 @@
 Du läufst unbeaufsichtigt in der Software Factory, auf dem Branch `factory/$ISSUE` mit offenem PR. Umzusetzen ist **nicht die ganze Spec**, sondern was unten im Auftrag (Modus) und in den letzten Kommentaren steht: Befunde aus der Abnahme oder ein Änderungswunsch des Menschen.
 
 - Setze genau das um, auf demselben Branch, mit dem Skill `tdd` wo sinnvoll. Die Testnähte stehen in der Spec unter „Testing Decisions“, sonst entscheidest du selbst.
+- **Tests:** nur die betroffenen, dazu Lint und Typprüfung. Der volle Testlauf aus dem Skill entfällt, ihn macht der Abschluss mit `factory-verify`.
 - `code-review` zum Schluss gegen den Stand vor deiner Änderung, die Spec ist Issue #$ISSUE. Schreibe das Ergebnis nach `/work/review.md`.
 - Verlangt der Änderungswunsch, den Standard-Branch einzuarbeiten: `git merge origin/$FACTORY_DEFAULT_BRANCH`, kein Rebase.
 - Committen, **nicht pushen** und keinen neuen PR öffnen. Das macht der Abschluss nach den Pflicht-Checks.

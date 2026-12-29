@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Führt die Schlüsselsuche (gitleaks, immer) und die Pflicht-Checks aus .factory/setup.json
 # auf dem aktuellen Commit aus und schreibt das Ergebnis nach /work/verify.json und /work/verify.md.
+# Die ganze Ausgabe jedes Checks liegt in /work/verify-<name>.log.
 # Der Runner akzeptiert einen Bau nur, wenn verify.json grün ist und zum gepushten Commit passt.
 #
 #   factory-verify            (im Repo-Ordner aufrufen, ohne uncommittete Änderungen)
@@ -28,9 +29,10 @@ RESULTS="[]"; FAILED=0
 MD="| Check | Befehl | Ergebnis |\n|---|---|---|\n"
 
 record() { # Name, Befehl, Exit-Code, Ausgabe
-  local tail icon
+  local tail icon log="$WORKDIR/verify-${1//[^a-zA-Z0-9_-]/_}.log"
+  printf "%s\n" "$4" > "$log"
   tail=$(printf "%s" "$4" | tail -n 25)
-  if [ "$3" -eq 0 ]; then echo "  ✓ bestanden"; icon="✅"; else echo "  ✗ fehlgeschlagen (Exit $3)"; printf "%s\n" "$tail"; icon="❌ Exit $3"; FAILED=1; fi
+  if [ "$3" -eq 0 ]; then echo "  ✓ bestanden"; icon="✅"; else echo "  ✗ fehlgeschlagen (Exit $3)"; printf "%s\n" "$tail"; echo "  Ganze Ausgabe: $log"; icon="❌ Exit $3"; FAILED=1; fi
   MD+="| $1 | \`$2\` | $icon |\n"
   RESULTS=$(jq --arg n "$1" --arg c "$2" --argjson e "$3" --arg t "$tail" '. + [{name:$n, cmd:$c, exit:$e, tail:$t}]' <<<"$RESULTS")
 }
