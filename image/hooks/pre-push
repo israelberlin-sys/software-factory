@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# Workflow pocock: Zu GitHub geht nur der Job-Branch, und nur mit dem Commit, den factory-verify grün geprüft hat
+# (Schlüsselsuche und Pflicht-Checks). Gilt auch für Sub-Agents, die das Playbook nicht kennen.
+set -euo pipefail
+[[ "${2:-}" == *github.com* ]] || exit 0
+deny() { echo "Push abgelehnt: $*" >&2; exit 1; }
+verified=$(jq -r 'select(.ok == true) | .sha' "${FACTORY_WORK:-/work}/verify.json" 2>/dev/null || true)
+while read -r _ local_sha remote_ref remote_sha; do
+  [ "$remote_ref" = "refs/heads/$BRANCH" ] || deny "nur $BRANCH darf gepusht werden, nicht $remote_ref."
+  [ "$local_sha" = "$verified" ] || deny "factory-verify war auf ${local_sha:0:7} nicht grün. Erst prüfen, dann pushen."
+  [[ "$remote_sha" =~ ^0+$ ]] || git merge-base --is-ancestor "$remote_sha" "$local_sha" 2>/dev/null \
+    || deny "das würde Commits auf GitHub überschreiben."
+done

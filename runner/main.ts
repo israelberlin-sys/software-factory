@@ -7,6 +7,7 @@ import {
   appendFileSync, closeSync, constants, existsSync, fchownSync, fstatSync, mkdirSync, openSync, readFileSync, readSync,
   rmSync, statSync, writeFileSync, writeSync, chownSync,
 } from "node:fs";
+import { createHash } from "node:crypto";
 import { join } from "node:path";
 
 export type Config = {
@@ -38,7 +39,7 @@ export type Config = {
 
 type Comment = { author: { login: string } | null; body: string; createdAt: string };
 type Issue = { number: number; title: string; body: string; url: string; labels: { name: string }[]; comments: Comment[] };
-type Container = { name: string; repo: string; issue: number; phase: Phase; mode: string; running: boolean; startedAt: string; finishedAt: string; exitCode: number };
+type Container = { name: string; repo: string; issue: number; phase: Phase; mode: string; workflow?: string; running: boolean; startedAt: string; finishedAt: string; exitCode: number };
 type Phase = "check" | "build" | "accept";
 type Mode = "new" | "answer" | "change-request" | "retry" | "rework";
 
@@ -159,6 +160,41 @@ function getState(cfg: Config, repo: string, n: number): IssueState {
 function setState(cfg: Config, repo: string, n: number, s: IssueState) {
   mkdirSync(join(cfg.dataDir, "state"), { recursive: true });
   writeFileSync(stateFile(cfg, repo, n), JSON.stringify(s));
+}
+
+// ---------- Workflow pro Issue ----------
+// Ein zusätzliches Label wählt den Workflow, ohne Label gilt der aus der Config. Festgelegt wird er beim
+// Start der Prüfung: Ein später gesetztes oder entferntes Label ändert ein laufendes Issue nicht.
+
+export const WORKFLOW_LABELS: Record<string, string> = { pocock: "pocock" };
+export const workflowByLabel = (cfg: Config, issue: { labels: { name: string }[] }) =>
+  issue.labels.map((l) => WORKFLOW_LABELS[l.name]).find(Boolean) ?? cfg.workflow;
+
+/** `body` = Prüfsumme des Issue-Texts beim Start des letzten Laufs (bei pocock ist er die Spec) */
+type Pin = { workflow: string; body: string };
+const pinFile = (cfg: Config, repo: string, n: number) => join(cfg.dataDir, "state", `${repo.replace("/", "__")}__${n}.workflow.json`);
+const hash = (text: string) => createHash("sha256").update(text).digest("hex");
+function readPin(cfg: Config, repo: string, n: number): Pin | null {
+  try { return JSON.parse(readFileSync(pinFile(cfg, repo, n), "utf8")); }
+  catch (e: any) { if (e?.code === "ENOENT") return null; throw e; }
+}
+/** Workflow für den nächsten Lauf. Ohne Festlegung (Issue aus der Zeit davor) gilt die Config, nicht das Label. */
+export function pinWorkflow(cfg: Config, repo: string, issue: Issue, phase: Phase): string {
+  const workflow = phase === "check" ? workflowByLabel(cfg, issue) : readPin(cfg, repo, issue.number)?.workflow ?? cfg.workflow;
+  mkdirSync(join(cfg.dataDir, "state"), { recursive: true });
+  writeFileSync(pinFile(cfg, repo, issue.number), JSON.stringify({ workflow, body: hash(issue.body ?? "") } satisfies Pin));
+  return workflow;
+}
+
+/** Bei pocock ist der Issue-Text die Spec. Agent und Mensch teilen sich ein Login, deshalb zählt jede Änderung während des Laufs. */
+async function specProblem(cfg: Config, repo: string, issue: number): Promise<string | null> {
+  try {
+    const { body } = JSON.parse(await gh(["issue", "view", String(issue), "-R", repo, "--json", "body"]));
+    if (hash(body ?? "") === readPin(cfg, repo, issue)?.body) return null;
+    return "Der Text des Spec-Issues wurde während des Laufs geändert. Er ist der Vertrag, nur der Mensch ändert ihn. Prüf den Text (Verlauf über „edited“) und schreib einen Kommentar, wenn er so gilt.";
+  } catch (e) {
+    return `Der Text des Spec-Issues ließ sich nicht prüfen: ${redact(String(e)).slice(0, 300)}`;
+  }
 }
 
 // ---------- GitHub ----------
@@ -301,6 +337,7 @@ async function listContainers(): Promise<Container[]> {
       name, repo: info.Config.Labels["sf.repo"], issue: Number(info.Config.Labels["sf.issue"]),
       phase: (info.Config.Labels["sf.phase"] ?? "build") as Phase,
       mode: info.Config.Labels["sf.mode"] ?? "new",
+      workflow: info.Config.Labels["sf.workflow"],
       finishedAt: info.State.FinishedAt,
       running: info.State.Running, startedAt: info.State.StartedAt, exitCode: info.State.ExitCode,
     });
@@ -326,7 +363,9 @@ export function buildPrompt(cfg: Config, repo: string, issue: Issue, phase: Phas
   const start = phase === "check"
     ? `Phase **Prüfung**: Prüfe nur, entwickle nichts. Beginne mit \`factory-report checking "..."\` und ende mit approved (vorher Testszenarien nach /scenarios/scenarios.md), question oder rejected.`
     : phase === "build"
-      ? `Phase **Bau**: Die Prüfung ist bestanden (siehe Verlauf). Beginne mit \`factory-report architecture "..."\` (bei Änderungswunsch oder Rückgabe aus der Abnahme direkt mit implementing). Ende mit built.`
+      ? cfg.workflow === "pocock"
+        ? `Phase **Bau**: Die Prüfung ist bestanden (siehe Verlauf). Die Factory steuert die Schritte; was jetzt zu tun ist, steht in den Anweisungen zu diesem Schritt.`
+        : `Phase **Bau**: Die Prüfung ist bestanden (siehe Verlauf). Beginne mit \`factory-report architecture "..."\` (bei Änderungswunsch oder Rückgabe aus der Abnahme direkt mit implementing). Ende mit built.`
       : `Phase **Abnahme**: Du bist der unabhängige Prüfer für den PR ${prUrl ?? ""}. Ende mit accepted, rework oder (nur in der letzten Runde) unresolved.`;
   return [
     `# Auftrag`,
@@ -362,6 +401,7 @@ async function imageFor(cfg: Config, repo: string): Promise<string> {
 async function launch(cfg: Config, repo: string, issue: Issue, phase: Phase, mode: Mode, prUrl?: string, extra?: string) {
   const name = containerName(repo, issue.number);
   const dir = jobDir(cfg, repo, issue.number);
+  cfg = { ...cfg, workflow: pinWorkflow(cfg, repo, issue, phase) };
   mkdirSync(dir, { recursive: true });
   chownSync(dir, CONTAINER_UID, CONTAINER_UID);
   for (const f of ["status.json", "verify.json", "verify.md"]) rmSync(join(dir, f), { force: true });
@@ -385,15 +425,15 @@ async function launch(cfg: Config, repo: string, issue: Issue, phase: Phase, mod
   await docker(["rm", "-f", name]).catch(() => {});
   await docker([
     "run", "-d", "--name", name,
-    "--label", "software-factory=1", "--label", `sf.repo=${repo}`, "--label", `sf.issue=${issue.number}`, "--label", `sf.phase=${phase}`, "--label", `sf.mode=${mode}`,
+    "--label", "software-factory=1", "--label", `sf.repo=${repo}`, "--label", `sf.issue=${issue.number}`, "--label", `sf.phase=${phase}`, "--label", `sf.mode=${mode}`, "--label", `sf.workflow=${cfg.workflow}`,
     ...agentLimits(cfg),
     "-e", `REPO=${repo}`, "-e", `ISSUE=${issue.number}`, "-e", `BRANCH=factory/${issue.number}`,
-    "-e", `MODEL=${cfg.model}`, "-e", `WORKFLOW=${cfg.workflow}`, "-e", `PHASE=${phase}`,
+    "-e", `MODEL=${cfg.model}`, "-e", `WORKFLOW=${cfg.workflow}`, "-e", `PHASE=${phase}`, "-e", `MODE=${mode}`,
     "-e", "GH_TOKEN", "-e", authVar, // Werte kommen aus der Umgebung, nicht aus der Kommandozeile
     "-v", `${dir}:/work`, ...scenarioMount,
     await imageFor(cfg, repo),
   ], { GH_TOKEN: ghToken });
-  log("job:started", { repo, issue: issue.number, phase, mode, container: name });
+  log("job:started", { repo, issue: issue.number, phase, mode, workflow: cfg.workflow, container: name });
 }
 
 /**
@@ -475,6 +515,8 @@ async function finish(cfg: Config, c: Container, reason?: string) {
   if (!problem && (c.exitCode !== 0 || result.is_error)) problem = `Claude Code wurde mit einem Fehler beendet (Exit-Code ${c.exitCode}).`;
   if (!problem && c.phase === "build" && status.status === "accepting") problem = await checkBuild(c.repo, c.issue, dir, status.pr);
   if (!problem && c.phase === "accept" && status.status === "review") problem = await checkAccepted(c.repo, c.issue);
+  const workflow = c.workflow ?? cfg.workflow;
+  if (!problem && workflow === "pocock" && ["approved", "accepting", "review"].includes(status.status!)) problem = await specProblem(cfg, c.repo, c.issue);
   const ended = !problem;
   const metricStatus = ended ? (status.status === "review" && status.unresolved ? "unresolved" : status.status) : "failed";
 
@@ -489,7 +531,7 @@ async function finish(cfg: Config, c: Container, reason?: string) {
     const runsDir = join(cfg.dataDir, "runs");
     mkdirSync(runsDir, { recursive: true });
     writeFileSync(join(runsDir, `${new Date().toISOString().replace(/[:.]/g, "-")}__${c.repo.replace("/", "__")}__${c.issue}__${c.phase}.json`), JSON.stringify({
-      repo: c.repo, issue: c.issue, phase: c.phase, mode: c.mode, exitCode: c.exitCode,
+      repo: c.repo, issue: c.issue, phase: c.phase, mode: c.mode, workflow, exitCode: c.exitCode,
       status: metricStatus, problem, reported: status,
       result: typeof result.result === "string" ? redact(result.result.slice(0, 4000)) : null,
       turns: result.num_turns ?? null, costUsd: result.total_cost_usd ?? null, errTail,
@@ -498,7 +540,7 @@ async function finish(cfg: Config, c: Container, reason?: string) {
   // Dauerhaft festhalten, auch nach dem Aufräumen: Grundlage für factory-stats
   const seconds = Math.max(0, Math.round((Date.parse(c.finishedAt) - Date.parse(c.startedAt)) / 1000));
   appendFileSync(join(cfg.dataDir, "metrics.jsonl"), JSON.stringify({
-    t: new Date().toISOString(), repo: c.repo, issue: c.issue, phase: c.phase, mode: c.mode,
+    t: new Date().toISOString(), repo: c.repo, issue: c.issue, phase: c.phase, mode: c.mode, workflow,
     status: metricStatus, exitCode: c.exitCode, seconds: Number.isFinite(seconds) ? seconds : null,
     turns: result.num_turns ?? null, costUsd: result.total_cost_usd ?? null, model: cfg.model,
   }) + "\n");
@@ -735,6 +777,7 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
       rmSync(jobDir(cfg, repo, issue.number), { recursive: true, force: true });
       rmSync(scenarioDir(cfg, repo, issue.number), { recursive: true, force: true });
       rmSync(stateFile(cfg, repo, issue.number), { force: true });
+      rmSync(pinFile(cfg, repo, issue.number), { force: true });
       log("job:done", { repo, issue: issue.number });
     }
   }

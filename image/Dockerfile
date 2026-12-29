@@ -36,7 +36,21 @@ COPY image/improve.sh /factory/improve.sh
 COPY playbooks/factory.md /factory/playbook.md
 COPY playbooks/improve.md /factory/improve.md
 COPY workflows/ /factory/workflows/
-RUN chmod +x /usr/local/bin/factory-* /factory/entrypoint.sh /factory/preview.sh /factory/improve.sh
+COPY image/pocock-build.sh /factory/pocock-build.sh
+COPY image/hooks/ /factory/hooks/
+RUN chmod +x /usr/local/bin/factory-* /factory/*.sh /factory/hooks/*
+
+# Matt Pococks Skills (github.com/mattpocock/skills, MIT), unverändert und auf festem Stand. Sie liegen beim
+# Workflow pocock, der entrypoint stellt sie nur dort bereit. Installiert wird, was auch sein Plugin enthält.
+# Aktualisieren: Commit ändern, factory-rollout.
+ARG MATT_SKILLS_REF=d65391149dbb5fe76478e76fa8d5122b2aa5a70e
+RUN git clone -q https://github.com/mattpocock/skills /tmp/mps \
+ && git -C /tmp/mps checkout -q "$MATT_SKILLS_REF" \
+ && mkdir -p /factory/workflows/pocock/skills \
+ && jq -er '.skills[]' /tmp/mps/.claude-plugin/plugin.json > /tmp/mps-skills \
+ && while read -r d; do cp -r "/tmp/mps/$d" /factory/workflows/pocock/skills/ || exit 1; done < /tmp/mps-skills \
+ && cp /tmp/mps/LICENSE /factory/workflows/pocock/LICENSE-mattpocock-skills \
+ && rm -rf /tmp/mps /tmp/mps-skills
 
 # Claude Code als normaler Nutzer installieren (offizieller Installer)
 USER pwuser

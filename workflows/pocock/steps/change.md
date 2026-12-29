@@ -1,0 +1,11 @@
+## Factory-Modus für /implement (gilt zusätzlich zum Skill)
+
+Du läufst unbeaufsichtigt in der Software Factory, auf dem Branch `factory/$ISSUE` mit offenem PR. Umzusetzen ist **nicht die ganze Spec**, sondern was unten im Auftrag (Modus) und in den letzten Kommentaren steht: Befunde aus der Abnahme oder ein Änderungswunsch des Menschen.
+
+- Setze genau das um, auf demselben Branch, mit dem Skill `tdd` wo sinnvoll. Die Testnähte stehen in der Spec unter „Testing Decisions“, sonst entscheidest du selbst.
+- `code-review` zum Schluss gegen den Stand vor deiner Änderung, die Spec ist Issue #$ISSUE. Schreibe das Ergebnis nach `/work/review.md`.
+- Verlangt der Änderungswunsch, den Standard-Branch einzuarbeiten: `git merge origin/$FACTORY_DEFAULT_BRANCH`, kein Rebase.
+- Committen, **nicht pushen** und keinen neuen PR öffnen. Das macht der Abschluss nach den Pflicht-Checks.
+- Gib jedem Sub-Agent den Pfad `/factory/workflows/pocock/subagents.md` mit und lass ihn die Datei zuerst lesen.
+- Den Text des Spec-Issues nie ändern.
+- Nie im Chat fragen. Bei echter Unklarheit `factory-report question "…" --question "…"` und beenden.

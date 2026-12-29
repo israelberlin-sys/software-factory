@@ -11,7 +11,7 @@ import { join } from "node:path";
 import {
   agentLimits, buildPrompt, caddyConfig, humanCommentsSinceFactory, lastFactoryMarker, readJobFile, redact,
   reworksSinceApproval, setFactoryLogin, writeJobFile, type Config,
-  agentToken,
+  agentToken, pinWorkflow, workflowByLabel,
 } from "./main.ts";
 
 const tmp = () => mkdtempSync(join(tmpdir(), "sf-test-"));
@@ -375,13 +375,14 @@ let setupError = "";
   },
 };
 
-async function finishRun(phase: "check" | "build" | "accept", files: Record<string, string>, exitCode = 0, reason?: string) {
+async function finishRun(phase: "check" | "build" | "accept", files: Record<string, string>, exitCode = 0, reason?: string, workflow?: string, specBody = "B") {
   const config = cfg();
+  if (workflow) pinWorkflow(config, "a/b", { ...issue([]), body: specBody, labels: [{ name: workflow }] }, "check");
   const dir = join(config.dataDir, "jobs", "a__b__7");
   mkdirSync(dir, { recursive: true });
   for (const [f, content] of Object.entries(files)) writeFileSync(join(dir, f), content);
   calls.length = 0;
-  await finish(config, { name: "sf-a-b-7", repo: "a/b", issue: 7, phase, mode: "new", running: false,
+  await finish(config, { name: "sf-a-b-7", repo: "a/b", issue: 7, phase, mode: "new", workflow, running: false,
     startedAt: "2026-11-11T10:00:00Z", finishedAt: "2026-11-11T10:05:00Z", exitCode }, reason);
   const metric = JSON.parse(readFileSync(join(config.dataDir, "metrics.jsonl"), "utf8").trim());
   const failedComment = calls.find((x) => x.cmd[1] === "issue" && x.cmd[2] === "comment")?.stdin ?? "";
@@ -488,4 +489,158 @@ test("Container bekommen den eingeschränkten Token nur, wenn er gesetzt ist", (
   assert.equal(agentToken({}), null);
   assert.equal(agentToken({ FACTORY_AGENT_GH_TOKEN: "  " }), null);
   assert.equal(agentToken({ FACTORY_AGENT_GH_TOKEN: " github_pat_x\n" }), "github_pat_x");
+});
+
+// ---------- Workflow pro Issue ----------
+
+const labeled = (...names: string[]) => ({ ...issue([]), labels: names.map((name) => ({ name })) });
+
+test("Workflow: das Label pocock wählt ihn, sonst gilt die Config", () => {
+  assert.equal(workflowByLabel(cfg(), labeled("factory")), "starter-kit");
+  assert.equal(workflowByLabel(cfg(), labeled("factory", "pocock")), "pocock");
+});
+
+test("Workflow: steht ab der Prüfung fest, spätere Labels ändern ein laufendes Issue nicht", () => {
+  const c = cfg();
+  assert.equal(pinWorkflow(c, "a/b", labeled("factory"), "check"), "starter-kit");
+  assert.equal(pinWorkflow(c, "a/b", labeled("factory", "pocock"), "build"), "starter-kit");
+  assert.equal(pinWorkflow(c, "a/b", labeled("factory", "pocock"), "check"), "pocock");
+  assert.equal(pinWorkflow(c, "a/b", labeled("factory"), "accept"), "pocock");
+});
+
+test("Workflow: ein Issue ohne Festlegung bleibt beim Workflow der Config", () => {
+  assert.equal(pinWorkflow(cfg(), "a/b", labeled("factory", "pocock"), "build"), "starter-kit");
+});
+
+for (const [titel, workflow, spec, status] of [
+  ["pocock, unverändert", "pocock", "B", "accepting"],
+  ["pocock, geändert", "pocock", "alt", "failed"],
+  ["Standard, geändert", undefined, "alt", "accepting"],
+] as const) {
+  test(`Issue-Text während des Baus: ${titel}`, async () => {
+    const verify = JSON.stringify({ sha: headSha, ok: true, results: [{ name: "lint", exit: 0 }] });
+    const r = await finishRun("build", { "status.json": '{"status":"accepting","pr":"https://x/pull/1"}', "verify.json": verify, "claude.jsonl": result() }, 0, undefined, workflow, spec);
+    assert.equal(r.metric.status, status);
+    assert.equal(r.metric.workflow, workflow ?? "starter-kit");
+  });
+}
+
+// ---------- Bau im Workflow pocock (claude, gh und factory-report simuliert) ----------
+
+const POCOCK = join(import.meta.dirname, "..", "image", "pocock-build.sh");
+const HOOKS = join(import.meta.dirname, "..", "image", "hooks");
+
+/** `on` = was der simulierte Agent in einem Schritt tut, z. B. { implement: "report question" } */
+function pocock(opts: { mode?: string; step?: string; subs?: string; on?: Record<string, string> } = {}) {
+  const dir = tmp(), work = join(dir, "work"), bin = join(dir, "bin"), repo = join(work, "repo");
+  mkdirSync(repo, { recursive: true }); mkdirSync(bin);
+  const root = join(dir, "factory"); // wie /factory im Image
+  mkdirSync(root);
+  symlinkSync(join(import.meta.dirname, "..", "workflows"), join(root, "workflows"));
+  symlinkSync(HOOKS, join(root, "hooks"));
+  execFileSync("git", ["init", "-q", "-b", "main"], { cwd: repo });
+  execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "start"], { cwd: repo });
+  writeFileSync(join(work, "prompt.md"), "AUFTRAG");
+  if (opts.step) writeFileSync(join(work, "pocock-step"), opts.step + "\n");
+  const script = (name: string, body: string) => writeFileSync(join(bin, name), "#!/usr/bin/env bash\n" + body, { mode: 0o755 });
+  script("factory-report", `echo "report $1" >> "$FACTORY_WORK/log"; printf '{"status":"%s"}' "$1" > "$FACTORY_WORK/status.json"\n`);
+  script("gh", `if [ "$2" = view ]; then echo "$SUBS"; else echo "comment" >> "$FACTORY_WORK/log"; cat > "$FACTORY_WORK/comment"; fi\n`);
+  script("claude", `step=$(cat "$FACTORY_WORK/pocock-step"); printf '%s' "$2" > "$FACTORY_WORK/prompt-$step"
+echo "claude $step" >> "$FACTORY_WORK/log"
+echo '{"type":"result","num_turns":2,"duration_ms":1000,"total_cost_usd":0.5,"result":"'$step'"}'
+report() { factory-report "$@"; }
+${Object.entries(opts.on ?? {}).map(([s, cmd]) => `if [ "$step" = ${s} ]; then ${cmd}; fi`).join("\n")}
+`);
+  const r = spawnSync("bash", [POCOCK], { cwd: repo, encoding: "utf8", env: { ...process.env, PATH: `${bin}:${process.env.PATH}`,
+    FACTORY_ROOT: root, FACTORY_WORK: work, REPO: "a/b", ISSUE: "7", BRANCH: "factory/7", MODEL: "m",
+    PLAYBOOK: "/p", MODE: opts.mode ?? "new", FACTORY_DEFAULT_BRANCH: "feature/main", SUBS: opts.subs ?? "2" } });
+  const read = (f: string) => { try { return readFileSync(join(work, f), "utf8"); } catch { return ""; } };
+  return { code: r.status, err: r.stderr, read, repo, steps: read("log").split("\n").filter((l) => l.startsWith("claude ")).map((l) => l.slice(7)),
+    total: JSON.parse(read("claude.jsonl").trim().split("\n").pop()!) };
+}
+
+test("pocock: ein neuer Bau durchläuft alle Schritte, die Befehle stehen am Anfang", () => {
+  const r = pocock({ on: { tickets: 'echo Liste > "$FACTORY_WORK/zerlegung.md"' } });
+  assert.deepEqual(r.steps, ["tickets", "implement", "finish"], r.err);
+  assert.equal(r.code, 0);
+  assert.ok(r.read("prompt-tickets").startsWith("/to-tickets https://github.com/a/b/issues/7\n"));
+  assert.ok(r.read("prompt-implement").startsWith("/implement-spec https://github.com/a/b/issues/7\n"));
+  assert.ok(r.read("prompt-implement").includes("origin/feature/main..HEAD"));
+  assert.ok(!/\$(ISSUE|FACTORY_DEFAULT_BRANCH)/.test(r.read("prompt-implement") + r.read("prompt-finish")));
+  assert.ok(r.read("prompt-finish").startsWith("## Abschluss"));
+  assert.ok(r.read("prompt-finish").endsWith("AUFTRAG"));
+  assert.ok(r.read("comment").startsWith("<!-- software-factory:tickets:build -->"));
+  assert.deepEqual([r.total.num_turns, r.total.total_cost_usd, r.total.is_error, r.total.result], [6, 1.5, false, "finish"]);
+});
+
+for (const [mode, step, steps] of [
+  ["answer", "tickets", ["tickets", "implement", "finish"]],
+  ["answer", "implement", ["implement", "finish"]],
+  ["retry", "finish", ["finish"]],
+  ["retry", "change", ["change", "finish"]],
+  ["retry", undefined, ["tickets", "implement", "finish"]],
+  ["rework", "finish", ["change", "finish"]],
+  ["change-request", "finish", ["change", "finish"]],
+  ["new", "finish", ["tickets", "implement", "finish"]],
+] as const) {
+  test(`pocock: ${mode} nach Schritt ${step ?? "-"}`, () => assert.deepEqual(pocock({ mode, step }).steps, [...steps]));
+}
+
+test("pocock: Rückfrage, Fehler und fehlende Tickets halten den Ablauf an", () => {
+  const frage = pocock({ on: { implement: "report question" } });
+  assert.deepEqual(frage.steps, ["tickets", "implement"]);
+  assert.equal(frage.read("pocock-step").trim(), "implement");
+  const fehler = pocock({ on: { tickets: "exit 3" } });
+  assert.deepEqual([fehler.steps, fehler.code], [["tickets"], 3]);
+  for (const subs of ["0", ""]) {
+    const r = pocock({ subs });
+    assert.deepEqual(r.steps, ["tickets"]);
+    assert.match(r.read("status.json"), /failed/);
+  }
+});
+
+test("pocock: abgebrochene Hintergrund-Agenten gelten als Fehler, zitierter Text nicht", () => {
+  const meldung = "Background tasks still running 45m after the last turn";
+  assert.match(pocock({ on: { implement: `echo '${meldung}' >&2` } }).read("status.json"), /failed/);
+  assert.match(pocock({ on: { implement: `echo '{"type":"system","x":"${meldung}"}'` } }).read("status.json"), /failed/);
+  assert.deepEqual(pocock({ on: { implement: `echo '{"type":"assistant","x":"${meldung}"}'` } }).steps, ["tickets", "implement", "finish"]);
+});
+
+test("pocock: Worktrees der Sub-Agents stören die Checks nicht und sind vor dem Abschluss weg", () => {
+  const r = pocock({ on: { implement: 'git worktree add -q -b ticket/8 .claude/worktrees/8; git status --porcelain > "$FACTORY_WORK/dirty"; touch .claude/worktrees/8/rest' } });
+  assert.equal(r.read("dirty"), "");
+  assert.equal(execFileSync("git", ["worktree", "list"], { cwd: r.repo, encoding: "utf8" }).trim().split("\n").length, 1);
+  assert.match(execFileSync("git", ["branch"], { cwd: r.repo, encoding: "utf8" }), /ticket\/8/);
+});
+
+test("pre-push: nur der Job-Branch, nur der geprüfte Commit, nie überschreiben", () => {
+  const work = tmp(), repo = join(work, "repo");
+  mkdirSync(repo);
+  const g = (...a: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...a], { cwd: repo, encoding: "utf8" }).trim();
+  g("init", "-q", "-b", "factory/7");
+  g("commit", "-q", "--allow-empty", "-m", "a"); const a = g("rev-parse", "HEAD");
+  g("commit", "-q", "--allow-empty", "-m", "b"); const b = g("rev-parse", "HEAD");
+  g("commit", "-q", "--allow-empty", "--amend", "-m", "anders"); const x = g("rev-parse", "HEAD");
+  const zero = "0".repeat(40), B = "refs/heads/factory/7";
+  const push = (local: string, ref: string, remote: string, url = "https://github.com/a/b") => spawnSync("bash", [join(HOOKS, "pre-push"), "origin", url],
+    { cwd: repo, input: `${B} ${local} ${ref} ${remote}\n`, encoding: "utf8", env: { ...process.env, FACTORY_WORK: work, BRANCH: "factory/7" } }).status;
+  assert.equal(push(b, B, zero), 1, "ohne Prüfung");
+  writeFileSync(join(work, "verify.json"), JSON.stringify({ ok: false, sha: b }));
+  assert.equal(push(b, B, zero), 1, "rot");
+  writeFileSync(join(work, "verify.json"), JSON.stringify({ ok: true, sha: b }));
+  assert.equal(push(b, B, zero), 0);
+  assert.equal(push(b, B, a), 0, "Fortschreibung");
+  assert.equal(push(b, B, x), 1, "Überschreiben");
+  assert.equal(push(a, B, zero), 1, "anderer Commit");
+  assert.equal(push(b, "refs/heads/main", zero), 1, "Standard-Branch");
+  assert.equal(push(zero, B, b), 1, "Löschen");
+  assert.equal(push(a, B, zero, "/tmp/bare"), 0, "lokale Remotes in Tests");
+});
+
+test("pocock: der Hook greift auch bei einem echten git push aus einem Worktree", () => {
+  const push = "git remote add origin https://github.com/a/b; git worktree add -q -b ticket/8 .claude/worktrees/8";
+  const cmd = `${push}; cd .claude/worktrees/8; GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_1=url."$FACTORY_WORK/bare.github.com".insteadOf GIT_CONFIG_VALUE_1=https://github.com/a/b git push origin ticket/8 2> "$FACTORY_WORK/push" && echo DURCH >> "$FACTORY_WORK/push"`;
+  const r = pocock({ on: { tickets: 'git init -q --bare "$FACTORY_WORK/bare.github.com"', implement: cmd } });
+  assert.match(r.read("push"), /Push abgelehnt/);
+  assert.doesNotMatch(r.read("push"), /DURCH/);
 });

@@ -1,7 +1,7 @@
 ---
 name: to-factory
 description: Hand an approved feature spec to the Software Factory by creating a GitHub issue with the factory label that points to the spec. Use after /write-spec, once the spec is committed and pushed.
-argument-hint: "PROJ-X"
+argument-hint: "PROJ-X or issue number of a /to-spec spec"
 user-invocable: true
 disable-model-invocation: true
 ---
@@ -10,7 +10,17 @@ disable-model-invocation: true
 
 Übergibt eine fertige, vom Menschen abgenommene Spec an die Software Factory.
 
-## Schritte
+## Spec aus `/to-spec` (Argument ist eine Issue-Nummer)
+
+Die Spec ist dann das Issue selbst und läuft über den Workflow `pocock`. Die Schritte unten entfallen.
+
+1. `gh issue view <nummer> --json number,title,body,state,labels,url`: offen, noch ohne Label `factory`, mit den Abschnitten der Spec (Problem Statement, Solution, User Stories, Testing Decisions)? Sonst abbrechen und sagen, was fehlt.
+2. `git fetch origin` und prüfen, dass `GLOSSARY.md` und `docs/adr/` auf dem Standard-Branch auf GitHub aktuell sind. Fehlt etwas: fragen, ob du committen und pushen sollst.
+3. Fragen, ob der Nutzer die Spec im Issue gelesen hat und freigibt. Ohne klares Ja nicht weiter: Mit dem nächsten Schritt beginnt der Server.
+4. Beide Labels in einem Befehl: `gh issue edit <nummer> --add-label pocock --add-label factory`
+5. Issue-Link nennen. Den Issue-Text ab jetzt nicht mehr ändern, Ergänzungen als Kommentar.
+
+## Schritte (Spec aus `/write-spec`, Argument PROJ-X)
 
 1. **Spec finden:** `ls -d features/<PROJ-X>-*/` → darin muss `spec.md` liegen. Gibt es keine, abbrechen: „Für <PROJ-X> gibt es noch keine Spec. Erst `/write-spec`."
 
