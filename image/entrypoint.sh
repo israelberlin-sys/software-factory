@@ -45,14 +45,21 @@ fi
 
 export FACTORY_DEFAULT_BRANCH="$DEFAULT_BRANCH"
 log "Starte Claude Code ($MODEL, Phase: $PHASE, Workflow: $WORKFLOW) für $REPO#$ISSUE auf $BRANCH"
+# Playbook: eigenes pro Workflow, sonst das allgemeine
+PLAYBOOK="/factory/workflows/$WORKFLOW/playbook.md"
+[ -f "$PLAYBOOK" ] || PLAYBOOK=/factory/playbook.md
 set +e
+if [ "$WORKFLOW" = "pocock" ] && [ "$PHASE" = "build" ]; then
+  /factory/pocock-build.sh "$PLAYBOOK"
+else
 claude -p "$(cat /work/prompt.md)" \
-  --append-system-prompt-file /factory/playbook.md \
+  --append-system-prompt-file "$PLAYBOOK" \
   --add-dir "/factory/workflows/$WORKFLOW" \
   --model "$MODEL" \
   --dangerously-skip-permissions \
   --output-format stream-json --verbose \
   > /work/claude.jsonl 2> /work/claude.err
+fi
 CODE=$?
 set -e
 log "Claude Code beendet mit Exit-Code $CODE"
