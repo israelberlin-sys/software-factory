@@ -45,6 +45,13 @@ Cover these topics through natural conversation (not as a checklist):
 - "What happens when the user submits an empty form?"
 - "What should happen if the API call times out?"
 
+**If the feature derives meaning from free text** (date, status, category, amount written by people), settle the "Deutungsregeln" section with the user:
+- the allowed form: which exact patterns are interpreted, whether they may be part of a longer text, whether case and spellings like "3.2." for "03.02." count
+- what happens to everything else. Recommend the harmless outcome: show the text unchanged, mark it as unclear, never guess
+- at least ten examples from real data (realistic ones if none exists yet), half of them counterexamples (negation, compound word, other spelling, other order)
+
+If a language model does the interpreting, the allowed form describes its result: permitted values, and what happens when none fits. Only storing, showing or searching text is not interpreting, neither is a fixed format like an email address.
+
 ## Write the Spec
 
 Use [template.md](template.md). Save to `features/PROJ-X-feature-name/spec.md` (kebab-case folder).
@@ -87,6 +94,7 @@ Status of the new feature: `Planned`. Increase "Nächste freie ID".
 - [ ] User stories defined
 - [ ] Every acceptance criterion numbered (AK-x), Given/When/Then, testable
 - [ ] Edge cases documented (EC-x)
+- [ ] Free text is interpreted? Then "Deutungsregeln" has the allowed form, the rule for everything else and ten examples
 - [ ] Out of Scope filled in
 - [ ] Product Decisions logged with rationale
 - [ ] File saved to `features/PROJ-X-feature-name/spec.md`

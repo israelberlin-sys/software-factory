@@ -32,6 +32,8 @@ Du läufst unbeaufsichtigt in einem Container. Niemand beantwortet Zwischenfrage
 
 **Hinweis** ist alles andere: Stil, Benennung, mögliche Vereinfachung, Altlasten. Hinweise führen nie zu einer Rückgabe.
 
+Nur im Workflow `starter-kit` (`echo $WORKFLOW`) sind auch das höchstens Hinweise: Freitext außerhalb der in Spec oder Issue erlaubten Form, der den festgelegten Ausweg nimmt, und „letzter Stand gewinnt“ bei zwei Tabs, wenn die Spec dazu nichts sagt.
+
 ## Bericht
 
 Schreib ihn nach `/tmp/bericht.md`. Je blockierendem Befund: Datei und Zeile, Auslöser, Folge, woran man die Behebung erkennt. Er muss ohne Rückfrage verständlich sein. Danach kurz die Hinweise und was du nicht prüfen konntest.

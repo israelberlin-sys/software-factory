@@ -25,6 +25,17 @@ Run lint, typecheck and the tests affected by the change (single files or names,
 ### 2. Test every acceptance criterion
 Start the dev server (`.factory/setup.json` → `dev`) on a free port, test each AK-x and EC-x and mark pass/fail. Test at 375px and 1440px for UI features.
 
+If the feature interprets free text: test every rule with your own counterexamples (negation, compound word, other spelling, other order). The allowed form and the fallback are in the spec or in the human's answer in the issue. Text outside the allowed form that takes the fallback is correct. Text that matches the allowed form but is not interpreted is a bug. A wrong interpretation is severity High. If the spec leaves open whether a text still belongs to the form, fallback and correct interpretation are both fine. If a language model interprets, check that only permitted values come out and the fallback works, not single borderline cases.
+
+### 2b. Disturbed requests
+For every load or save action over network or database that this change adds or modifies (not for untouched ones):
+1. Delay the response by 3 seconds and switch the view or section meanwhile
+2. Let the response fail
+3. Trigger it twice, the responses arriving in reverse order
+4. Change the same record in a second tab, then save in the first
+
+It fails (severity High) if: outdated data is shown as current, input is lost without a message, a record is created twice, or the UI hangs without a message. Exception for point 4: if the spec says nothing about two tabs, the project's existing behaviour applies, even if the last save silently wins. Note it as an assumption and build no conflict handling nobody asked for. Skip points that cannot occur and say so in the report.
+
 ### 3. Security check (think like an attacker)
 - Can user X see or change user Y's data?
 - Input injection (XSS via text fields, SQL via inputs)
@@ -53,6 +64,8 @@ Use [template.md](template.md): each AK/EC with result, bugs with severity and r
 - **NOT READY:** fix (back to implementing) or, after three rounds, report honestly in the PR with assessment "Bitte genau prüfen". Red checks or a red E2E suite are never handed over this way: that is `factory-report failed`. Only exception: E2E tests proven to be red on the default branch already (see playbook)
 
 ## Bug Mode (for bug issues and small changes titled "Änderung:")
+The free-text check in step 2 and step 2b apply here too, but only for what the issue asks for and what the change makes new or worse. Report other existing defects in the PR, do not fix them.
+
 No feature folder needed. Verify the failing test is now green, test the reported scenario manually, run regression on related features. Put the result into the PR body instead of a qa-report.md.
 
 ## Commit
