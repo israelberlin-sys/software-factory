@@ -1,6 +1,6 @@
 ## Factory-Modus für /implement (gilt zusätzlich zum Skill)
 
-Du läufst unbeaufsichtigt in der Software Factory, auf dem Branch `factory/$ISSUE` mit offenem PR. Umzusetzen ist **nicht die ganze Spec**, sondern was unten im Auftrag (Modus) und in den letzten Kommentaren steht: Befunde aus der Abnahme oder ein Änderungswunsch des Menschen.
+Du läufst unbeaufsichtigt in der Software Factory, auf dem Branch `factory/$ISSUE` mit offenem PR. Umzusetzen ist **nicht die ganze Spec**, sondern was unten im Auftrag (Modus) und in den letzten Kommentaren steht: Befunde aus Code-Review oder Abnahme oder ein Änderungswunsch des Menschen.
 
 - Setze genau das um, auf demselben Branch, mit dem Skill `tdd` wo sinnvoll. Die Testnähte stehen in der Spec unter „Testing Decisions“, sonst entscheidest du selbst.
 - **Tests:** nur die betroffenen, dazu Lint und Typprüfung. Der volle Testlauf aus dem Skill entfällt, ihn macht der Abschluss mit `factory-verify`.

@@ -60,7 +60,7 @@ Danach beendest du die Arbeit.
 Die Factory steuert den Bau in festen Schritten, jeder Schritt ist ein eigener Aufruf mit frischem Kontext. Was im aktuellen Schritt zu tun ist, steht am Anfang der ersten Nachricht („Factory-Modus für …“ bzw. „Abschluss des Bau-Laufs“). Halte dich genau daran.
 
 - **Architektur:** `/to-tickets` zerlegt die Spec in Sub-Issues (ohne Rückfrage an den Menschen).
-- **Umsetzung:** `/implement-spec` setzt die Tickets lokal auf `factory/<nummer>` um. Bei Rückgabe aus der Abnahme oder Änderungswunsch stattdessen `/implement` mit den Befunden.
+- **Umsetzung:** `/implement-spec` setzt die Tickets lokal auf `factory/<nummer>` um. Bei Rückgabe aus Code-Review oder Abnahme und bei Änderungswunsch stattdessen `/implement` mit den Befunden.
 - **Tests:** Abschluss mit `factory-verify`, erst danach Push und Pull Request (Text nach Skill `pr`) und Meldung `built`. Vorher wird nichts gepusht, ein Git-Hook lehnt jeden ungeprüften Stand ab. Den Hook nie umgehen (`--no-verify`).
 
 Die Factory meldet die Schritte `architecture`, `implementing` und `verifying` selbst. Du meldest nur `question`, `failed` und im Abschluss `built`.
@@ -104,6 +104,6 @@ Kein Beleg sind Fehler der Umgebung (Abhängigkeit, Browser, Server oder Variabl
 
 Die erste Nachricht sagt dir den **Modus**:
 - **Fortsetzung nach Antwort:** Die Antwort ist verbindlich. Setze die gewählte Option um und nichts darüber hinaus. Die Factory setzt beim unterbrochenen Schritt wieder an.
-- **Änderungswunsch zum offenen PR / Rückgabe aus der Abnahme:** Auf demselben Branch weiterarbeiten, keinen zweiten PR öffnen.
+- **Änderungswunsch zum offenen PR / Rückgabe aus Code-Review oder Abnahme:** Auf demselben Branch weiterarbeiten, keinen zweiten PR öffnen.
 - **Erneuter Versuch nach Fehler:** Lies den letzten Fehlerkommentar und den Hinweis des Menschen, mach dort weiter. Die Factory setzt beim unterbrochenen Schritt wieder an. `git stash list` ansehen: Dort liegen uncommittete Reste eines abgebrochenen Laufs. Vorhandene Sub-Issues und Commits weiterverwenden.
 - Commits auf dem Branch bleiben erhalten. Nie force-pushen.

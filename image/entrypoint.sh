@@ -8,7 +8,7 @@ log() { echo "[factory] $*"; }
 
 : "${REPO:?}" "${ISSUE:?}" "${BRANCH:?}"
 MODEL="${MODEL:-opus}"
-export PHASE="${PHASE:-build}"   # check = prüfen, build = entwickeln, accept = unabhängige Abnahme
+export PHASE="${PHASE:-build}"   # check = prüfen, build = entwickeln, inspect = Code-Review, accept = unabhängige Abnahme
 WORKFLOW="${WORKFLOW:-starter-kit}"
 
 # Workflow-Skills als Nutzer-Skills bereitstellen (landen nicht im Ziel-Repo)
@@ -51,6 +51,7 @@ log "Starte Claude Code ($MODEL, Phase: $PHASE, Workflow: $WORKFLOW) für $REPO#
 # Playbook: eigenes pro Workflow, sonst das allgemeine
 PLAYBOOK="/factory/workflows/$WORKFLOW/playbook.md"
 [ -f "$PLAYBOOK" ] || PLAYBOOK=/factory/playbook.md
+if [ "$PHASE" = "inspect" ]; then PLAYBOOK=/factory/inspect.md; fi   # für alle Workflows gleich
 set +e
 if [ "$WORKFLOW" = "pocock" ] && [ "$PHASE" = "build" ]; then
   /factory/pocock-build.sh "$PLAYBOOK"

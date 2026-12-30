@@ -28,6 +28,8 @@ export type Config = {
   e2eWorkers?: number;
   /** Wie oft die Abnahme zurück in die Entwicklung geben darf. Danach entscheidet der Mensch. */
   maxReworks: number;
+  /** Modell für das Code-Review zwischen Bau und Abnahme, z. B. "opus". Leer = kein Code-Review. */
+  inspectModel?: string;
   /** GitHub-Nutzer, deren Kommentare die Factory als Antwort oder Änderungswunsch annimmt (zusätzlich zum eigenen Login) */
   allowedUsers?: string[];
   project?: { owner: string; number: number };
@@ -41,8 +43,11 @@ export type Config = {
 
 type Comment = { id?: string; author: { login: string } | null; body: string; createdAt: string };
 type Issue = { number: number; title: string; body: string; url: string; labels: { name: string }[]; comments: Comment[] };
-type Container = { name: string; repo: string; issue: number; phase: Phase; mode: string; workflow?: string; running: boolean; startedAt: string; finishedAt: string; exitCode: number };
-type Phase = "check" | "build" | "accept";
+type Container = { name: string; repo: string; issue: number; phase: Phase; mode: string; workflow?: string; sha?: string; running: boolean; startedAt: string; finishedAt: string; exitCode: number };
+type Phase = "check" | "build" | "inspect" | "accept";
+const PHASE_NAME: Record<Phase, string> = { check: "Prüfung", build: "Bau", inspect: "Code-Review", accept: "Abnahme" };
+/** Status, solange die Phase läuft */
+const PHASE_STAGE: Record<Phase, string> = { check: "checking", build: "working", inspect: "inspecting", accept: "accepting" };
 type Mode = "new" | "answer" | "change-request" | "retry" | "rework";
 
 const CONFIG_PATH = process.env.FACTORY_CONFIG ?? "/etc/software-factory/config.json";
@@ -55,6 +60,7 @@ const STATUS: Record<string, { name: string; color: string; description: string 
   rejected: { name: "Abgelehnt", color: "RED", description: "So nicht baubar, die Spec muss überarbeitet werden" },
   approved: { name: "Freigegeben", color: "PURPLE", description: "Prüfung bestanden, wartet auf einen freien Platz" },
   working: { name: "In Arbeit", color: "ORANGE", description: "Architektur, Umsetzung, Tests" },
+  inspecting: { name: "Code-Review", color: "PURPLE", description: "Ein zweites Modell begutachtet den Code des Pull Requests" },
   accepting: { name: "Abnahme", color: "BLUE", description: "Ein unabhängiger Agent testet den Pull Request" },
   review: { name: "Review", color: "PINK", description: "PR und Vorschau sind bereit, du bist dran" },
   done: { name: "Fertig", color: "GREEN", description: "Gemergt" },
@@ -185,6 +191,15 @@ export const workflowByLabel = (cfg: Config, issue: { labels: { name: string }[]
 /** `body` = Prüfsumme des geltenden Issue-Texts (bei pocock ist er die Spec) */
 type Pin = { workflow: string; body: string };
 const pinFile = (cfg: Config, repo: string, n: number) => join(cfg.dataDir, "state", `${repo.replace("/", "__")}__${n}.workflow.json`);
+/**
+ * Nachweis des Code-Reviews: `passed` = begutachteter Commit ohne blockierende Befunde, `last` = zuletzt begutachteter.
+ * Liegt beim Runner, weil Agenten Labels, Kommentare und /work selbst schreiben können.
+ */
+type Inspection = { passed?: string; last?: string };
+const inspectionFile = (cfg: Config, repo: string, n: number) => join(cfg.dataDir, "state", `${repo.replace("/", "__")}__${n}.inspect.json`);
+function readInspection(cfg: Config, repo: string, n: number): Inspection {
+  try { return JSON.parse(readFileSync(inspectionFile(cfg, repo, n), "utf8")); } catch { return {}; }
+}
 const hash = (text: string) => createHash("sha256").update(text).digest("hex");
 function readPin(cfg: Config, repo: string, n: number): Pin | "unlesbar" | null {
   try { return JSON.parse(readFileSync(pinFile(cfg, repo, n), "utf8")); }
@@ -202,7 +217,7 @@ export function pinWorkflow(cfg: Config, repo: string, issue: Issue): { workflow
   if (old === "unlesbar") log("workflow:unreadable", { repo, issue: issue.number });
   const workflow = stage === "new" || stage === "rejected" || old === "unlesbar" ? workflowByLabel(cfg, issue) : old?.workflow ?? cfg.workflow;
   const body = hash(issue.body ?? "");
-  const automatic = ["checking", "approved", "working", "accepting"].includes(stage);
+  const automatic = ["checking", "approved", "working", "inspecting", "accepting"].includes(stage);
   if (automatic && old && (old === "unlesbar" || old.body !== body)) {
     if (old === "unlesbar") writePin(cfg, repo, issue.number, { workflow, body: "" });
     return { workflow, changed: true, edited: false };
@@ -265,12 +280,13 @@ export function lastFactoryMarker(issue: Issue): { status: string; phase?: Phase
   return null;
 }
 
-/** Wie oft die Abnahme seit der letzten Freigabe bzw. dem letzten Review zurückgegeben hat. */
-export function reworksSinceApproval(issue: Issue): number {
+/** Wie oft die Phase seit der letzten Freigabe bzw. dem letzten Review zurückgegeben hat. Ein bestandenes Code-Review beginnt neu zu zählen. */
+export function reworksSinceApproval(issue: Issue, phase: Phase = "accept"): number {
   let n = 0;
   for (const c of issue.comments.filter(isFactoryComment)) {
     if (c.body.includes(`${MARK}approved:`) || c.body.includes(`${MARK}review:`)) n = 0;
-    else if (c.body.includes(`${MARK}rework:`)) n++;
+    else if (phase === "inspect" && c.body.includes(`${MARK}accepting:inspect`)) n = 0;
+    else if (c.body.includes(`${MARK}rework:${phase}`)) n++;
   }
   return n;
 }
@@ -305,6 +321,14 @@ async function fieldList(owner: string, number: number) {
 }
 const toField = (f: any): BoardField => ({ id: f.id, options: Object.fromEntries((f.options ?? []).map((o: any) => [o.name, o.id])) });
 
+/** Spalten für updateProjectV2Field. Ohne die ID einer vorhandenen Spalte verlören ihre Karten den Status. */
+export function columnOptions(existing: { id: string; name: string }[]): string {
+  return Object.values(STATUS).map((s) => {
+    const id = existing.find((o) => o.name === s.name)?.id;
+    return `{${id ? `id: ${JSON.stringify(id)}, ` : ""}name: ${JSON.stringify(s.name)}, color: ${s.color}, description: ${JSON.stringify(s.description)}}`;
+  }).join(", ");
+}
+
 async function initBoard(cfg: Config) {
   if (!cfg.project) return;
   const { owner, number } = cfg.project;
@@ -316,7 +340,7 @@ async function initBoard(cfg: Config) {
     const status = fields.find((f) => f.name === "Status");
     const have = new Set((status?.options ?? []).map((o: any) => o.name));
     if (status && Object.values(STATUS).some((s) => !have.has(s.name))) {
-      const options = Object.values(STATUS).map((s) => `{name: ${JSON.stringify(s.name)}, color: ${s.color}, description: ${JSON.stringify(s.description)}}`).join(", ");
+      const options = columnOptions(status.options ?? []);
       await gh(["api", "graphql", "-f", `query=mutation { updateProjectV2Field(input: {fieldId: "${status.id}", singleSelectOptions: [${options}]}) { clientMutationId } }`]);
       log("board:columns", { columns: Object.values(STATUS).map((s) => s.name) });
     }
@@ -379,6 +403,7 @@ async function listContainers(): Promise<Container[]> {
       phase: (info.Config.Labels["sf.phase"] ?? "build") as Phase,
       mode: info.Config.Labels["sf.mode"] ?? "new",
       workflow: info.Config.Labels["sf.workflow"],
+      sha: info.Config.Labels["sf.sha"],
       finishedAt: info.State.FinishedAt,
       running: info.State.Running, startedAt: info.State.StartedAt, exitCode: info.State.ExitCode,
     });
@@ -392,7 +417,7 @@ export function buildPrompt(cfg: Config, repo: string, issue: Issue, phase: Phas
     answer: "Fortsetzung nach einer Antwort des Menschen (siehe letzte Kommentare)",
     "change-request": `Änderungswunsch zum offenen PR ${prUrl ?? ""} (siehe letzte Kommentare). Arbeite auf demselben Branch weiter, keinen neuen PR öffnen.`,
     retry: "Erneuter Versuch nach einem Fehler (siehe letzte Kommentare für Hinweise)",
-    rework: `Rückgabe aus der Abnahme: Behebe die Befunde aus dem letzten Kommentar „Abnahme nicht bestanden" am offenen PR ${prUrl ?? ""}.`,
+    rework: `Rückgabe an die Entwicklung: Behebe die Befunde aus dem letzten Kommentar „… nicht bestanden, zurück in die Entwicklung" (Code-Review oder Abnahme) am offenen PR ${prUrl ?? ""}.`,
   };
   // Kommentare von nicht berechtigten Personen bekommt der Agent nicht zu sehen
   const comments = issue.comments.map((c) => {
@@ -401,18 +426,20 @@ export function buildPrompt(cfg: Config, repo: string, issue: Issue, phase: Phas
     if (!isTrusted(cfg, who)) return `### ${who} · ${c.createdAt}\n_(Kommentar ausgeblendet: ${who} ist für die Factory nicht berechtigt. Nicht beachten.)_`;
     return `### ${who} · ${c.createdAt}${c.id && fresh.includes(c.id) ? " · NEU" : ""}\n${c.body.replace(/<!-- software-factory:[\w:]+ -->\n?/g, "")}`;
   }).join("\n\n");
-  const start = phase === "check"
+  const start = phase === "inspect"
+    ? `Phase **Code-Review**: Du begutachtest den Code des PR ${prUrl ?? ""} mit frischem Blick. Ende mit passed, rework oder (nur in der letzten Runde) unresolved.`
+    : phase === "check"
     ? `Phase **Prüfung**: Prüfe nur, entwickle nichts. Beginne mit \`factory-report checking "..."\` und ende mit approved (vorher Testszenarien nach /scenarios/scenarios.md), question oder rejected.`
     : phase === "build"
       ? cfg.workflow === "pocock"
         ? `Phase **Bau**: Die Prüfung ist bestanden (siehe Verlauf). Die Factory steuert die Schritte; was jetzt zu tun ist, steht in den Anweisungen zu diesem Schritt.`
-        : `Phase **Bau**: Die Prüfung ist bestanden (siehe Verlauf). Beginne mit \`factory-report architecture "..."\` (bei Änderungswunsch oder Rückgabe aus der Abnahme direkt mit implementing). Ende mit built.`
+        : `Phase **Bau**: Die Prüfung ist bestanden (siehe Verlauf). Beginne mit \`factory-report architecture "..."\` (bei Änderungswunsch oder Rückgabe direkt mit implementing). Ende mit built.`
       : `Phase **Abnahme**: Du bist der unabhängige Prüfer für den PR ${prUrl ?? ""}. Ende mit accepted, rework oder (nur in der letzten Runde) unresolved.`;
   return [
     `# Auftrag`,
     `- Repo: ${repo}`, `- Issue: #${issue.number} (${issue.url})`, `- Branch: factory/${issue.number}`,
     `- Workflow: ${cfg.workflow} (Beschreibung: /factory/workflows/${cfg.workflow}/workflow.md)`,
-    `- Phase: ${phase === "check" ? "Prüfung" : phase === "build" ? "Bau" : "Abnahme"}`,
+    `- Phase: ${PHASE_NAME[phase]}`,
     `- Modus: ${modeText[mode]}`,
     ...(extra ? [`- ${extra}`] : []),
     ...(fresh.length ? [`- Neue Kommentare des Menschen: ${fresh.length}, im Verlauf mit „NEU“ markiert. Sie gelten zusätzlich zum Modus. Geh jeden einzeln durch.`] : []),
@@ -440,7 +467,9 @@ async function imageFor(cfg: Config, repo: string): Promise<string> {
   return tag;
 }
 
-async function launch(cfg: Config, repo: string, issue: Issue, phase: Phase, mode: Mode, prUrl?: string, extra?: string, auto = 0) {
+const modelFor = (cfg: Config, phase: Phase) => (phase === "inspect" && cfg.inspectModel) || cfg.model;
+
+async function launch(cfg: Config, repo: string, issue: Issue, phase: Phase, mode: Mode, prUrl?: string, extra?: string, auto = 0, sha?: string) {
   const name = containerName(repo, issue.number);
   const dir = jobDir(cfg, repo, issue.number);
   const state = getState(cfg, repo, issue.number);
@@ -449,7 +478,7 @@ async function launch(cfg: Config, repo: string, issue: Issue, phase: Phase, mod
   // Vor dem ersten Lauf ist nichts „neu“: Alle Kommentare gehören zum Auftrag
   const fresh = lastFactoryMarker(issue) ? [...new Set([...(state.fresh ?? []), ...unseenComments(cfg, issue, state).flatMap((c) => c.id ?? [])])] : [];
   // Ein Wunsch, der trotzdem in die Abnahme läuft (Obergrenze, kein offener PR), bleibt offen
-  const held = phase === "accept" && mode === "new" && state.seen ? unseenComments(cfg, issue, state).map((c) => c.id) : [];
+  const held = (phase === "accept" || phase === "inspect") && mode === "new" && state.seen ? unseenComments(cfg, issue, state).map((c) => c.id) : [];
   const seen = issue.comments.flatMap((c) => (c.id && !held.includes(c.id) ? c.id : []));
   const { workflow, changed, edited } = pinWorkflow(cfg, repo, issue);
   // Neue Spec: Prüfung, Testszenarien und Zerlegung gehören zum alten Text
@@ -474,8 +503,10 @@ async function launch(cfg: Config, repo: string, issue: Issue, phase: Phase, mod
     await comment(repo, issue.number, "claimed",
       `🏭 Die Factory hat das Issue übernommen und prüft es jetzt. Den Fortschritt siehst du am Status (Label bzw. Board).`);
   }
-  const status = phase === "check" ? "checking" : phase === "build" ? "working" : "accepting";
-  // Testszenarien liegen außerhalb des Repos: Prüfung schreibt sie, Abnahme liest sie, der Bau sieht sie nie
+  const status = PHASE_STAGE[phase];
+  // Neue Prüfung, vielleicht neue Spec: Der alte Nachweis und sein Delta gelten nicht mehr
+  if (phase === "check") rmSync(inspectionFile(cfg, repo, issue.number), { force: true });
+  // Testszenarien liegen außerhalb des Repos: Prüfung schreibt sie, Abnahme liest sie. Bau und Code-Review sehen sie nie, dessen Befunde gehen an den Bau
   const scen = scenarioDir(cfg, repo, issue.number);
   mkdirSync(scen, { recursive: true });
   chownSync(scen, CONTAINER_UID, CONTAINER_UID);
@@ -493,9 +524,10 @@ async function launch(cfg: Config, repo: string, issue: Issue, phase: Phase, mod
   await docker([
     "run", "-d", "--name", name,
     "--label", "software-factory=1", "--label", `sf.repo=${repo}`, "--label", `sf.issue=${issue.number}`, "--label", `sf.phase=${phase}`, "--label", `sf.mode=${mode}`, "--label", `sf.workflow=${cfg.workflow}`,
+    ...(sha ? ["--label", `sf.sha=${sha}`] : []),
     ...agentLimits(cfg),
     "-e", `REPO=${repo}`, "-e", `ISSUE=${issue.number}`, "-e", `BRANCH=factory/${issue.number}`,
-    "-e", `MODEL=${cfg.model}`, "-e", `WORKFLOW=${cfg.workflow}`, "-e", `PHASE=${phase}`,
+    "-e", `MODEL=${modelFor(cfg, phase)}`, "-e", `WORKFLOW=${cfg.workflow}`, "-e", `PHASE=${phase}`,
     ...(cfg.e2eWorkers ? ["-e", `E2E_WORKERS=${cfg.e2eWorkers}`] : []),
     "-e", "GH_TOKEN", "-e", authVar, // Werte kommen aus der Umgebung, nicht aus der Kommandozeile
     "-v", `${dir}:/work`, ...scenarioMount,
@@ -535,21 +567,27 @@ async function protectedProblem(repo: string, head: string): Promise<string | nu
 }
 
 /** Stand des Job-Branches oder der Grund, warum er fehlt. Nur ein 404 heißt „nicht gepusht“, alles andere ist eine Störung. */
-async function branchHead(repo: string, issue: number): Promise<{ head: string } | { problem: string }> {
+async function branchHead(repo: string, issue: number): Promise<{ head: string } | { problem: string; missing?: boolean }> {
   for (let i = 1; ; i++) {
-    try { return { head: (await gh(["api", `repos/${repo}/git/ref/heads/factory/${issue}`, "--jq", ".object.sha"])).trim() }; }
+    try {
+      const head = (await gh(["api", `repos/${repo}/git/ref/heads/factory/${issue}`, "--jq", ".object.sha"])).trim();
+      if (!head) throw new Error("leere Antwort");
+      return { head };
+    }
     catch (e) {
-      if (String(e).includes("(HTTP 404)")) return { problem: `Der Branch \`factory/${issue}\` wurde nicht gepusht.` };
+      if (String(e).includes("(HTTP 404)")) return { problem: `Der Branch \`factory/${issue}\` wurde nicht gepusht.`, missing: true };
       if (i === 3) return { problem: `Der Branch \`factory/${issue}\` ließ sich bei GitHub nicht abfragen: ${redact(String(e)).slice(0, 300)}` };
       await new Promise((r) => setTimeout(r, Number(process.env.FACTORY_RETRY_MS ?? 10_000)));
     }
   }
 }
 
-/** Die Abnahme hat dieselben Schreibrechte wie der Bau: den Stand, der ins Review geht, erneut prüfen. */
-async function checkAccepted(repo: string, issue: number): Promise<string | null> {
+/** Code-Review und Abnahme haben dieselben Schreibrechte wie der Bau: den Stand, der weitergeht, erneut prüfen. `sha` = Stand beim Start. */
+async function checkAccepted(repo: string, issue: number, sha?: string): Promise<string | null> {
   const branch = await branchHead(repo, issue);
-  return "problem" in branch ? branch.problem : protectedProblem(repo, branch.head);
+  if ("problem" in branch) return branch.problem;
+  if (sha && branch.head !== sha) return `Der Branch hat sich während des Laufs geändert: begonnen auf \`${sha.slice(0, 7)}\`, jetzt \`${branch.head.slice(0, 7)}\`. Das Ergebnis gilt nur für den alten Stand.`;
+  return protectedProblem(repo, branch.head);
 }
 
 /** Nach einem Bau-Lauf: Sind die Pflicht-Checks auf genau dem gepushten Stand grün und ist die Spec unverändert? */
@@ -597,13 +635,26 @@ async function finish(cfg: Config, c: Container, reason?: string) {
   const endStates: Record<Phase, string[]> = {
     check: ["approved", "question", "rejected", "failed"],
     build: ["accepting", "question", "failed"],
+    inspect: ["accepting", "review", "working", "question", "failed"], // review nur ungelöst nach der letzten Runde
     accept: ["review", "working", "question", "failed"], // working = Rückgabe an die Entwicklung
   };
   let problem = reason ?? null;
+  let retryPhase = c.phase; // womit es nach einem Kommentar des Menschen weitergeht
   if (!problem && !(status.status && endStates[c.phase].includes(status.status))) problem = "Der Lauf hat kein Ergebnis gemeldet.";
   if (!problem && (c.exitCode !== 0 || result.is_error)) problem = `Claude Code wurde mit einem Fehler beendet (Exit-Code ${c.exitCode}).`;
   if (!problem && c.phase === "build" && status.status === "accepting") problem = await checkBuild(c.repo, c.issue, dir, status.pr);
-  if (!problem && c.phase === "accept" && status.status === "review") problem = await checkAccepted(c.repo, c.issue);
+  if (!problem && c.phase === "inspect" && status.status === "review" && !status.unresolved) problem = "Das Code-Review kann die Abnahme nicht überspringen.";
+  if (!problem && ((c.phase === "accept" && status.status === "review") || (c.phase === "inspect" && ["accepting", "review"].includes(status.status!))))
+    problem = await checkAccepted(c.repo, c.issue, c.sha);
+  if (!problem && (c.phase === "inspect" || c.phase === "accept") && status.status === "working") {
+    // Der Kommentar dieser Rückgabe ist schon mitgezählt
+    const issue: Issue = JSON.parse(await gh(["issue", "view", String(c.issue), "-R", c.repo, "--json", "number,comments"]));
+    if (reworksSinceApproval(issue, c.phase) > cfg.maxReworks) {
+      problem = `${PHASE_NAME[c.phase]}: Nach der letzten Runde ist keine Rückgabe mehr möglich. Die Befunde stehen im Kommentar darüber.`;
+      retryPhase = "build";
+      if ((c.workflow ?? cfg.workflow) === "pocock") writeJobFile(join(dir, "pocock-step"), "change");
+    }
+  }
   const workflow = c.workflow ?? cfg.workflow;
   if (workflow === "pocock") problem = [problem, await specProblem(cfg, c.repo, c.issue)].filter(Boolean).join(" ") || null;
   const ended = !problem;
@@ -614,7 +665,7 @@ async function finish(cfg: Config, c: Container, reason?: string) {
   if (aborted) {
     // factory-report setzt das Label zuerst. Steht es schon weiter, überspränge ein Neustart checkBuild bzw. checkAccepted
     const { labels } = JSON.parse(await gh(["issue", "view", String(c.issue), "-R", c.repo, "--json", "labels"]));
-    aborted = stageOf({ labels }) === { check: "checking", build: "working", accept: "accepting" }[c.phase];
+    aborted = stageOf({ labels }) === PHASE_STAGE[c.phase];
   }
   const metricStatus = aborted ? "aborted" : ended ? (status.status === "review" && status.unresolved ? "unresolved" : status.status) : "failed";
 
@@ -642,7 +693,7 @@ async function finish(cfg: Config, c: Container, reason?: string) {
   appendFileSync(join(cfg.dataDir, "metrics.jsonl"), JSON.stringify({
     t: new Date().toISOString(), repo: c.repo, issue: c.issue, phase: c.phase, mode: c.mode, workflow,
     status: metricStatus, exitCode: c.exitCode, seconds: Number.isFinite(seconds) ? seconds : null,
-    turns: result.num_turns ?? null, costUsd: result.total_cost_usd ?? null, model: cfg.model,
+    turns: result.num_turns ?? null, costUsd: result.total_cost_usd ?? null, model: modelFor(cfg, c.phase),
     ...(Array.isArray(checks) ? { checks: checks.map((r: any) => ({ name: r?.name, exit: r?.exit, seconds: r?.seconds })) } : {}),
   }) + "\n");
 
@@ -650,6 +701,10 @@ async function finish(cfg: Config, c: Container, reason?: string) {
     // Das Label bleibt stehen, der nächste Durchlauf startet dieselbe Phase
     setState(cfg, c.repo, c.issue, { ...state, lostRetries: 1, relaunch: c.mode as Mode });
   } else if (ended) {
+    if (c.phase === "inspect" && c.sha && ["accepting", "review", "working"].includes(status.status!)) {
+      mkdirSync(join(cfg.dataDir, "state"), { recursive: true });
+      writeFileSync(inspectionFile(cfg, c.repo, c.issue), JSON.stringify({ last: c.sha, ...(status.status === "accepting" ? { passed: c.sha } : {}) } satisfies Inspection));
+    }
     // Nach einer Rückfrage sind die neuen Kommentare noch nicht umgesetzt
     setState(cfg, c.repo, c.issue, { seen: state.seen, fresh: status.status === "question" ? state.fresh : undefined, auto: state.auto });
   } else {
@@ -659,7 +714,7 @@ async function finish(cfg: Config, c: Container, reason?: string) {
     const issue = JSON.parse(await gh(["issue", "view", String(c.issue), "-R", c.repo, "--json", "number,title,body,url,labels,comments"]));
     await setStage(c.repo, issue, "failed");
     await syncBoard(cfg, issue.url, "failed");
-    await comment(c.repo, c.issue, `failed:${c.phase}`,
+    await comment(c.repo, c.issue, `failed:${retryPhase}`,
       `### ⚠️ Der Lauf wurde ohne gültiges Ergebnis beendet\n\n**Grund:** ${problem}\n\n` +
       (detail ? "Letzte Ausgabe:\n```\n" + detail + "\n```\n\n" : "") +
       `_Schreib einen Kommentar mit einem Hinweis, dann versucht die Factory es erneut._`);
@@ -864,22 +919,24 @@ function nextStep(cfg: Config, issue: Issue, s: IssueState): { phase: Phase; mod
   const answered = answers.length > 0;
   const unseen = unseenComments(cfg, issue, s);
   const auto = s.auto ?? 0;
-  // Wünsche, die während eines Laufs kamen. Die Abnahme setzt nichts um, deshalb gehen sie in den Bau.
+  // Wünsche, die während eines Laufs kamen. Code-Review und Abnahme setzen nichts um, deshalb gehen sie in den Bau.
   const wishes = !!s.seen && unseen.some((c) => !answers.includes(c));
   const change = { phase: "build", mode: "change-request" } as const;
+  const tested = marker?.phase === "accept" || marker?.phase === "inspect";
   switch (stageOf(issue)) {
     case "new": return { phase: "check", mode: "new" };
     case "checking": return { phase: "check", mode: "retry", lost: !s.relaunch };
     case "approved": return { phase: "build", mode: "new" };
     case "working":
-      if (marker?.status === "rework") return { phase: "build", mode: "rework" }; // Rückgabe aus der Abnahme
+      if (marker?.status === "rework") return { phase: "build", mode: "rework" }; // Rückgabe aus Code-Review oder Abnahme
       return { phase: "build", mode: s.relaunch === "change-request" ? s.relaunch : "retry", lost: !s.relaunch };
+    case "inspecting": // Ob Code-Review oder Abnahme dran ist, entscheidet tickRepo am Nachweis
     case "accepting":
       return s.seen && unseen.length && auto < MAX_AUTO ? { ...change, auto: auto + 1 } : { phase: "accept", mode: "new", auto };
-    case "question": if (answered && wishes && marker?.phase === "accept") return change;
+    case "question": if (answered && wishes && tested) return change;
       return answered ? { phase: marker?.phase ?? "check", mode: "answer" } : null;
     case "rejected": return answered ? { phase: "check", mode: "answer" } : null;
-    case "failed": if (answered && wishes && marker?.phase === "accept") return change;
+    case "failed": if (answered && wishes && tested) return change;
       return answered ? { phase: marker?.phase ?? "build", mode: "retry" } : null;
     case "review":
       if (unseen.some((c) => answers.includes(c))) return change;
@@ -919,54 +976,78 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
       rmSync(scenarioDir(cfg, repo, issue.number), { recursive: true, force: true });
       rmSync(stateFile(cfg, repo, issue.number), { force: true });
       rmSync(pinFile(cfg, repo, issue.number), { force: true });
+      rmSync(inspectionFile(cfg, repo, issue.number), { force: true });
       log("job:done", { repo, issue: issue.number });
     }
   }
 
-  for (const issue of issues) {
+  const handle = async (issue: Issue) => {
     const status = stageOf(issue);
     const running = containers.find((c) => c.repo === repo && c.issue === issue.number && openNumbers.has(c.issue));
     if (running) {
       // Genauen Schritt aus dem laufenden Job aufs Board bringen
       const step = readJobJson(join(jobDir(cfg, repo, issue.number), "status.json"), 10_000)?.step || undefined;
       if (status) await syncBoard(cfg, issue.url, status, step);
-      continue;
+      return;
     }
     if (!status) { await setStage(repo, issue, "new"); }
     const current = stageOf(issue)!;
     await syncBoard(cfg, issue.url, current);
-    if (current === "done") continue;
+    if (current === "done") return;
 
     // Obergrenze erreicht: einmal Bescheid geben, ab dann löst nur ein neuer Kommentar etwas aus
     const saved = getState(cfg, repo, issue.number);
     if (current === "review" && saved.auto === MAX_AUTO && !nextStep(cfg, issue, saved) && unseenComments(cfg, issue, saved).length) {
       await comment(repo, issue.number, "notice", `### ✋ Kommentare aus laufenden Jobs haben ${MAX_AUTO} Bau-Läufe in Folge ausgelöst\n\nWeitere startet die Factory nicht von selbst. _Ist noch etwas offen, schreib es bitte noch einmal hier._`);
       setState(cfg, repo, issue.number, { ...saved, auto: MAX_AUTO + 1 });
-      continue;
+      return;
     }
     // Ein gemeinsamer Platz-Pool für alle Phasen. Ohne freien Platz bleibt das Issue in seinem Status und kommt beim nächsten Durchlauf dran.
-    if (slots.free <= 0 || !nextStep(cfg, issue, saved)) continue;
+    if (slots.free <= 0 || !nextStep(cfg, issue, saved)) return;
     // Die Liste kann Minuten alt sein: mit dem aktuellen Issue entscheiden und starten
     const now: Issue & { state: string } = JSON.parse(await gh(["issue", "view", String(issue.number), "-R", repo, "--json", "state,number,title,body,url,labels,comments"]));
-    if (now.state !== "OPEN" || !now.labels.some((l) => l.name === cfg.label)) continue;
-    let next = nextStep(cfg, now, saved);
-    if (!next) continue;
-    const prUrl = next.phase === "accept" || ["rework", "change-request"].includes(next.mode) ? (await findPr(repo, issue.number, "open"))?.url : undefined;
+    if (now.state !== "OPEN" || !now.labels.some((l) => l.name === cfg.label)) return;
+    let next: { phase: Phase; mode: Mode; lost?: boolean; auto?: number } | null = nextStep(cfg, now, saved);
+    if (!next) return;
+    const prUrl = ["inspect", "accept"].includes(next.phase) || ["rework", "change-request"].includes(next.mode) ? (await findPr(repo, issue.number, "open"))?.url : undefined;
     if (next.mode === "change-request" && !prUrl) {
-      if (stageOf(now) === "review") continue;
-      if (stageOf(now) === "accepting") next = { phase: "accept", mode: "new" };
+      if (stageOf(now) === "review") return;
+      if (["inspecting", "accepting"].includes(stageOf(now)!)) next = { phase: "accept", mode: "new" };
     }
-    if (next.lost && !(await lostJob(cfg, repo, now, next.phase))) continue;
+    // Jeder Weg in die Abnahme führt hier vorbei: ohne Nachweis für genau diesen Commit zuerst das Code-Review
+    let sha: string | undefined;
+    const inspection = readInspection(cfg, repo, issue.number);
+    if (next.phase === "accept" || next.phase === "inspect") {
+      if (cfg.inspectModel) {
+        const branch = await branchHead(repo, issue.number);
+        if ("problem" in branch) {
+          log("inspect:no-head", { repo, issue: issue.number, problem: branch.problem });
+          if (!branch.missing) return; // Störung: nächster Durchlauf
+          await setStage(repo, now, "failed");
+          await syncBoard(cfg, now.url, "failed");
+          await comment(repo, issue.number, "failed:build", `### ⚠️ Der nächste Lauf wurde nicht gestartet\n\n**Grund:** ${branch.problem}\n\n_Schreib einen Kommentar, dann baut die Factory erneut._`);
+          return;
+        }
+        sha = branch.head;
+      }
+      next.phase = cfg.inspectModel && inspection.passed !== sha ? "inspect" : "accept";
+    }
+    if (next.lost && !(await lostJob(cfg, repo, now, next.phase))) return;
 
     let extra: string | undefined;
-    if (next.phase === "accept") {
-      const reworks = reworksSinceApproval(now);
-      extra = `Abnahme-Runde: ${reworks + 1}${reworks >= cfg.maxReworks ? " (letzte Runde: keine Rückgabe mehr. Bestanden → accepted, sonst unresolved)" : ""}`;
+    if (next.phase === "accept" || next.phase === "inspect") {
+      const inspect = next.phase === "inspect", reworks = reworksSinceApproval(now, next.phase);
+      extra = `${inspect ? "Review" : "Abnahme"}-Runde: ${reworks + 1}${reworks >= cfg.maxReworks ? ` (letzte Runde: keine Rückgabe mehr. Bestanden → ${inspect ? "passed" : "accepted"}, sonst unresolved)` : ""}`;
+      if (inspect && inspection.last) extra += `\n- Zuletzt begutachteter Stand: ${inspection.last}. Neu ist \`git diff ${inspection.last}..HEAD\`.`;
     }
     // Prüfung, Rückgabe und Wiederholung lassen den Zähler stehen, ein Wunsch im Ruhezustand setzt ihn zurück
-    await launch(cfg, repo, now, next.phase, next.mode, prUrl, extra, next.auto ?? (next.mode === "change-request" && stageOf(now) !== "working" ? 0 : saved.auto));
+    await launch(cfg, repo, now, next.phase, next.mode, prUrl, extra, next.auto ?? (next.mode === "change-request" && stageOf(now) !== "working" ? 0 : saved.auto), sha);
     issue.labels = now.labels; // für die Vorschau
     slots.free--;
+  };
+  for (const issue of issues) {
+    try { await handle(issue); }
+    catch (e) { log("issue:error", { repo, issue: issue.number, error: String(e) }); }
   }
 
   await syncPreviews(cfg, repo, issues).catch((e) => log("preview:error", { repo, error: String(e) }));

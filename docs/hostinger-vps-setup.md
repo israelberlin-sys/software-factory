@@ -205,6 +205,7 @@ Innerhalb einer Minute übernimmt die Factory. Den Fortschritt siehst du auf dem
 | **Abgelehnt** | So nicht umsetzbar | Spec überarbeiten, pushen, im Issue kommentieren |
 | **Freigegeben** | Wartet auf einen freien Platz | – |
 | **In Arbeit** | Ein zweiter Agent entwickelt: Architektur, Umsetzung, Tests | – |
+| **Code-Review** | Nur mit `inspectModel`: Ein eigener Agent begutachtet den Code des Pull Requests. Blockierende Befunde gehen zurück in die Arbeit (höchstens zweimal in Folge). Bleiben welche offen, landet der PR ohne Abnahme mit „Code-Review nicht bestanden“ bei dir | – |
 | **Abnahme** | Ein dritter, unabhängiger Agent testet die Szenarien im Browser. Der Entwickler-Agent hat sie nie gesehen. Findet er Fehler, geht es zurück in die Arbeit (höchstens zweimal). Ist es danach immer noch nicht bestanden, landet der PR mit dem deutlichen Hinweis „Abnahme nicht bestanden“ bei dir | – |
 | **Review** | Pull Request mit Belegen und Vorschau ist fertig | Prüfen und mergen |
 | **Fertig** | Gemergt | – |
@@ -269,6 +270,7 @@ Die Konfiguration liegt in `/etc/software-factory/config.json`. Die wichtigsten 
 | `jobTimeoutMinutes` | `90` | Danach wird ein Lauf abgebrochen |
 | `containerMemory` | `3g` | Arbeitsspeicher pro Agent-Container |
 | `containerCpus` | leer (unbegrenzt) | CPU-Grenze pro Agent-Container als Text, z. B. `"1.5"`. Höchstens so viele wie der Server Kerne hat, sonst startet kein Job. Nur in diesem Fork |
+| `inspectModel` | leer (aus) | Modell für das Code-Review zwischen Bau und Abnahme, z. B. `opus`. Es gilt immer nur für genau den begutachteten Commit. Vor dem Einschalten braucht jedes Repo das Label `factory:inspecting`: `scripts/add-repo.sh <repo>` erneut ausführen. Nur in diesem Fork |
 | `e2eWorkers` | leer | Wie viele Browser-Tests je Container gleichzeitig laufen. Kommt als `E2E_WORKERS` an und wirkt nur, wenn die `playwright.config.ts` des Repos die Variable liest. Nur in diesem Fork |
 | `preview.max` | `1` | Gleichzeitige Vorschauen |
 | `preview.domain` | leer | Subdomain für HTTPS-Vorschauen (Schritt 6b) |

@@ -35,14 +35,14 @@ features/
   - Schritt **Architektur** → Skill `architecture` → `design.md` (Bug und kleine Änderung: Ist nachstellen, roter Test)
   - Schritt **Umsetzung** → Skill `build` (Bug und kleine Änderung: nur das Nötige)
   - Schritt **Tests** → Skill `qa` → `qa-report.md`
-  - Ergebnis: Pull Request → **Abnahme**
+  - Ergebnis: Pull Request → **Code-Review** (nur mit `inspectModel`: eigener Lauf, anderes Modell, liest nur den Code) → **Abnahme**
 - **Abnahme** (eigener Lauf, neuer Agent, entwickelt nichts)
   - Kennt nur Spec (sonst das Issue), Testszenarien und den PR-Branch. Startet die App und testet jedes Szenario im Browser.
   - Bestanden → **Review**. Nicht bestanden → Befunde zurück in die Entwicklung (max. 2 Runden, danach Review mit „Bitte genau prüfen")
 
 ## Status auf dem Board
 
-Neu → In Prüfung → (Rückfrage | Abgelehnt) → Freigegeben → In Arbeit (Schritt: Architektur · Umsetzung · Tests) → Abnahme → Review → Fertig. Technische Fehler: Fehlgeschlagen (ein Kommentar startet einen neuen Versuch).
+Neu → In Prüfung → (Rückfrage | Abgelehnt) → Freigegeben → In Arbeit (Schritt: Architektur · Umsetzung · Tests) → (Code-Review) → Abnahme → Review → Fertig. Technische Fehler: Fehlgeschlagen (ein Kommentar startet einen neuen Versuch).
 
 ## Status in `features/INDEX.md`
 
