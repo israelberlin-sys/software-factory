@@ -1140,12 +1140,15 @@ async function markDone(cfg: Config, repo: string, issue: Issue, pr: { number: n
 
 // ---------- Vorschau pro Pull Request (optional) ----------
 
-const CADDYFILE = "/etc/software-factory/Caddyfile";
+const caddyfile = () => process.env.FACTORY_CADDYFILE ?? "/etc/software-factory/Caddyfile"; // die Tests schreiben woandershin
 const PREVIEW_PORT = (slot: number) => 4000 + slot; // von außen erreichbar (mit Passwort)
 const INTERNAL_PORT = (slot: number) => 5000 + slot; // nur lokal, dahinter läuft die App
 let caddyHash: string | null = null;
 let caddyFresh = false; // Caddy einmal pro Runner-Start neu aufsetzen (Konfiguration kann sich geändert haben)
 const previewNoticePosted = new Set<string>();
+/** So oft darf die Vorschau eines Stands abstürzen. Danach startet sie erst bei neuem Stand oder nach einem Neustart des Runners wieder. */
+const MAX_PREVIEW_CRASHES = 3;
+const previewCrashes = new Map<string, { sha: string; count: number; log: string; told?: boolean }>(); // Schlüssel: repo#issue
 
 type Preview = { name: string; repo: string; issue: number; sha: string; slot: number; running: boolean };
 
@@ -1176,13 +1179,13 @@ export function caddyConfig(cfg: Config, slots: number[], hash: string): string 
 async function writeCaddy(cfg: Config, previews: Preview[]) {
   if (!cfg.preview) return;
   if (!caddyHash) caddyHash = (await docker(["run", "--rm", "caddy:2-alpine", "caddy", "hash-password", "--plaintext", cfg.preview.password])).trim();
-  writeFileSync(CADDYFILE, caddyConfig(cfg, previews.map((p) => p.slot), caddyHash));
+  writeFileSync(caddyfile(), caddyConfig(cfg, previews.map((p) => p.slot), caddyHash));
   const running = (await docker(["ps", "--filter", "name=^sf-caddy$", "--format", "{{.Names}}"])).trim();
   if (!running || !caddyFresh) {
     await docker(["rm", "-f", "sf-caddy"]).catch(() => {});
     // Zertifikate liegen im Volume sf-caddy-data und überleben Neustarts
     await docker(["run", "-d", "--name", "sf-caddy", "--network", "host", "--restart", "unless-stopped",
-      "-v", `${CADDYFILE}:/etc/caddy/Caddyfile:ro`, "-v", "sf-caddy-data:/data", "caddy:2-alpine"]);
+      "-v", `${caddyfile()}:/etc/caddy/Caddyfile:ro`, "-v", "sf-caddy-data:/data", "caddy:2-alpine"]);
     caddyFresh = true;
   } else {
     await docker(["exec", "sf-caddy", "caddy", "reload", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile"]);
@@ -1190,6 +1193,20 @@ async function writeCaddy(cfg: Config, previews: Preview[]) {
 }
 
 const previewDir = (cfg: Config, name: string) => join(cfg.dataDir, "previews", name);
+
+/** Meldet einmal je Stand am Pull Request, dass die Vorschau nicht läuft. */
+async function tellCrash(repo: string, pr: { number: number; sha: string }, crash: { count: number; log: string; told?: boolean }) {
+  const mark = `${MARK}preview-failed:${pr.sha} -->`;
+  const comments = JSON.parse(await gh(["pr", "view", String(pr.number), "-R", repo, "--json", "comments"])).comments as Comment[];
+  if (!comments.some((c) => isFactoryComment(c) && c.body.includes(mark))) {
+    await gh(["pr", "comment", String(pr.number), "-R", repo, "--body-file", "-"],
+      `${mark}\n### ⚠️ Keine Vorschau für \`${pr.sha.slice(0, 7)}\`\n\nDie App ist in der Vorschau ${crash.count}-mal abgestürzt, die Factory startet sie für diesen Stand nicht mehr.\n\n` +
+      (crash.log ? "Letzte Ausgabe:\n```\n" + crash.log + "\n```\n\n" : "Die App hat nichts ausgegeben.\n\n") +
+      "_Oft fehlt `install` oder `preview` in `.factory/setup.json`. Ein neuer Stand am Pull Request versucht es wieder, ein Neustart der Factory auch._");
+  }
+  crash.told = true;
+  log("preview:gave-up", { repo, pr: pr.number, sha: pr.sha });
+}
 
 /** Startet/aktualisiert Vorschauen für offene Factory-PRs und räumt alte weg. */
 async function syncPreviews(cfg: Config, repo: string, issues: Issue[]) {
@@ -1207,6 +1224,11 @@ async function syncPreviews(cfg: Config, repo: string, issues: Issue[]) {
   for (const p of previews) {
     const w = wanted.get(p.issue);
     if (!w || w.sha !== p.sha || !p.running) {
+      if (w && w.sha === p.sha) {
+        const key = `${repo}#${p.issue}`, old = previewCrashes.get(key);
+        const out = await docker(["logs", "--tail", "30", p.name]).catch(() => "");
+        previewCrashes.set(key, { sha: p.sha, count: old?.sha === p.sha ? old.count + 1 : 1, log: redact(out).replace(/```/g, "'''").trim().slice(-2000) });
+      }
       await docker(["rm", "-f", p.name]).catch(() => {});
       rmSync(previewDir(cfg, p.name), { recursive: true, force: true });
       log("preview:stopped", { repo, issue: p.issue, reason: !w ? "kein offener PR" : w.sha !== p.sha ? "neuer Stand" : "abgestürzt" });
@@ -1219,6 +1241,12 @@ async function syncPreviews(cfg: Config, repo: string, issues: Issue[]) {
 
   for (const [issueNr, pr] of wanted) {
     if (previews.some((p) => p.issue === issueNr)) continue;
+    const crash = previewCrashes.get(`${repo}#${issueNr}`);
+    if (crash?.sha === pr.sha && crash.count >= MAX_PREVIEW_CRASHES) {
+      // Eine Störung beim Melden darf die Vorschauen der anderen Pull Requests nicht aufhalten
+      if (!crash.told) await tellCrash(repo, pr, crash).catch((e) => log("preview:error", { repo, issue: issueNr, error: redact(String(e)).slice(0, 300) }));
+      continue;
+    }
     const slot = Array.from({ length: max }, (_, i) => i + 1).find((s) => !usedSlots.has(s));
     if (!slot) { log("preview:no-slot", { repo, issue: issueNr }); continue; }
     usedSlots.add(slot);

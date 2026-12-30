@@ -3,6 +3,7 @@
 # Der Runner holt den Quellcode vorher nach /app. Dieser Container bekommt keine Zugangsdaten:
 # Installationsskripte und App-Code können weder GitHub noch Claude erreichen.
 set -euo pipefail
+exec 2>&1 # der Runner liest das Protokoll nach einem Absturz, Fehler gehören dazu
 cd /app
 
 INSTALL=$(jq -r '.install // empty' .factory/setup.json 2>/dev/null || true)
