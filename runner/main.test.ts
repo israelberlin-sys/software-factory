@@ -471,7 +471,7 @@ let commentError = "";
 let dockerError = "";
 let previewBox: { labels: Record<string, string>; running: boolean } | null = null; // der Vorschau-Container
 let previewRuns = false; // eine neue Vorschau läuft, sonst stürzt sie sofort ab
-let previewLog = "";
+let previewLog = "", previewState: any = { ExitCode: 1 };
 let exited: any = null; // ein beendeter Container für tick
 let viewed: any = null; // Stand des Issues beim Nachladen, sonst wie in der Liste
 (globalThis as any).Bun = {
@@ -505,7 +505,7 @@ let viewed: any = null; // Stand des Issues beim Nachladen, sonst wie in der Lis
     if (cmd[0] === "docker" && cmd.includes("sf.preview=1")) previewBox = { running: previewRuns, labels: Object.fromEntries(cmd.filter((x) => x.startsWith("sf.")).map((x) => x.split("="))) };
     if (cmd[0] === "docker" && cmd[1] === "ps" && cmd.includes("label=sf.preview=1") && previewBox) out = "sf-preview-a-b-7\n";
     if (cmd[0] === "docker" && cmd.at(-1) === "sf-preview-a-b-7") {
-      if (cmd[1] === "inspect") out = JSON.stringify([{ Config: { Labels: previewBox!.labels }, State: { Running: previewBox!.running } }]);
+      if (cmd[1] === "inspect") out = JSON.stringify([{ Config: { Labels: previewBox!.labels }, State: { Running: previewBox!.running, ...previewState } }]);
       if (cmd[1] === "logs") out = previewLog;
       if (cmd[1] === "rm") previewBox = null;
     }
@@ -797,6 +797,45 @@ test("Der Lauf startet mit dem frisch geladenen Issue, nicht mit der Liste", asy
 
 // ---------- Vorschau: Abstürze ----------
 
+const gemeldet = () => calls.filter((x) => x.cmd[1] === "pr" && x.cmd[2] === "comment" && x.stdin.includes("preview-failed")).map((x) => x.stdin);
+for (const [titel, state, grund] of [
+  ["Docker startet nicht", { Error: "port is already allocated", ExitCode: 128 }, /port is already allocated/],
+  ["zu wenig Speicher", { OOMKilled: true, ExitCode: 137 }, /preview\.memory/],
+] as const) {
+  test(`Vorschau: ${titel}, die Meldung nennt den Grund, steht sie schon da, kommt sie nicht noch einmal`, () => mitPr(async () => {
+    const vorher = headSha;
+    previewState = state;
+    try {
+      for (const schonDa of [false, true]) {
+        const c = cfg({ preview: { host: "h", password: "x" } });
+        process.env.FACTORY_CADDYFILE = join(c.dataDir, "Caddyfile");
+        headSha = `${titel.length}${schonDa}`; // eigener Stand, der Zähler liegt im Speicher
+        if (schonDa) prInfo = { comments: [k("30", `<!-- software-factory:preview-failed:${headSha} -->`)] };
+        for (let i = 0; i < 4; i++) await start(c, "review", "B", [FERTIG]);
+        assert.equal(gemeldet().length, schonDa ? 0 : 1);
+        if (!schonDa) assert.match(gemeldet()[0], grund);
+      }
+    } finally { headSha = vorher; previewState = { ExitCode: 1 }; previewBox = null; prInfo = {}; delete process.env.FACTORY_CADDYFILE; }
+  }));
+}
+
+test("Vorschau: scheitert eine, bekommt der andere Pull Request seine trotzdem", () => mitPr(async () => {
+  const c = cfg({ preview: { host: "h", password: "x", max: 2 } }), vorher = headSha;
+  process.env.FACTORY_CADDYFILE = join(c.dataDir, "Caddyfile");
+  headSha = "zwei222";
+  setContainerUid(-1);
+  c.repos = ["a/b"];
+  const offen = { ...labeled("factory", "factory:review"), body: "B", comments: [FERTIG] };
+  openIssues = [offen, { ...offen, number: 8 }];
+  dockerError = "Klonen gescheitert";
+  calls.length = 0;
+  try {
+    await tick(c);
+    const geklont = calls.filter((x) => x.cmd.includes("--rm")).map((x) => x.cmd.find((y) => y.startsWith("BRANCH=")));
+    assert.deepEqual(geklont.filter(Boolean).sort(), ["BRANCH=factory/7", "BRANCH=factory/8"]);
+  } finally { openIssues = []; dockerError = ""; headSha = vorher; previewBox = null; delete process.env.FACTORY_CADDYFILE; }
+}));
+
 test("Vorschau: nach drei Abstürzen ist Schluss, der Grund steht einmal am Pull Request, ein neuer Stand versucht es neu", () => mitPr(async () => {
   const c = cfg({ preview: { host: "h", password: "x" } }), vorher = headSha;
   process.env.FACTORY_CADDYFILE = join(c.dataDir, "Caddyfile");
@@ -804,10 +843,10 @@ test("Vorschau: nach drei Abstürzen ist Schluss, der Grund steht einmal am Pull
     await start(c, "review", "B", [FERTIG]);
     return {
       started: calls.filter((x) => x.cmd[0] === "docker" && x.cmd[2] === "-d" && x.cmd.includes("sf.preview=1")).length,
-      told: calls.filter((x) => x.cmd[1] === "pr" && x.cmd[2] === "comment" && x.stdin.includes("preview-failed")).map((x) => x.stdin),
+      told: gemeldet(),
     };
   };
-  previewLog = "sh: next: not found\n```\nAPI_TOKEN=geheim123\n";
+  previewLog = "\x1b[31msh: next: not found\n```\nAPI_TOKEN=geheim123\n";
   try {
     for (let i = 0; i < 3; i++) assert.deepEqual(await runde(), { started: 1, told: [] });
     commentError = "GitHub gestört"; // die Meldung kommt nicht an, der nächste Durchlauf holt sie nach
@@ -817,7 +856,7 @@ test("Vorschau: nach drei Abstürzen ist Schluss, der Grund steht einmal am Pull
     assert.equal(r.started, 0);
     assert.equal(r.told.length, 1);
     assert.match(r.told[0], /next: not found/);
-    assert.doesNotMatch(r.told[0], /geheim123/);
+    assert.doesNotMatch(r.told[0], /geheim123|\x1b/);
     assert.equal(r.told[0].split("```").length, 3); // das Protokoll bricht nicht aus dem Block aus
     for (let i = 0; i < 3; i++) assert.deepEqual(await runde(), { started: 0, told: [] });
     headSha = "neu2222";

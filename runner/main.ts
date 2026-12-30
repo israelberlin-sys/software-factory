@@ -1150,15 +1150,16 @@ const previewNoticePosted = new Set<string>();
 const MAX_PREVIEW_CRASHES = 3;
 const previewCrashes = new Map<string, { sha: string; count: number; log: string; told?: boolean }>(); // Schlüssel: repo#issue
 
-type Preview = { name: string; repo: string; issue: number; sha: string; slot: number; running: boolean };
+type Preview = { name: string; repo: string; issue: number; sha: string; slot: number; running: boolean; reason: string };
 
 async function listPreviews(): Promise<Preview[]> {
   const names = (await docker(["ps", "-a", "--filter", "label=sf.preview=1", "--format", "{{.Names}}"])).split("\n").filter(Boolean);
   const result: Preview[] = [];
   for (const name of names) {
     const info = JSON.parse(await docker(["inspect", name]))[0];
-    const l = info.Config.Labels;
-    result.push({ name, repo: l["sf.repo"], issue: Number(l["sf.issue"]), sha: l["sf.sha"], slot: Number(l["sf.slot"]), running: info.State.Running });
+    const l = info.Config.Labels, st = info.State;
+    const reason = st.Error ? `Docker konnte sie nicht starten: ${st.Error}` : st.OOMKilled ? "Der Arbeitsspeicher reichte nicht (Einstellung preview.memory)." : `Die App hat sich beendet (Exit-Code ${st.ExitCode}).`;
+    result.push({ name, repo: l["sf.repo"], issue: Number(l["sf.issue"]), sha: l["sf.sha"], slot: Number(l["sf.slot"]), running: st.Running, reason });
   }
   return result;
 }
@@ -1194,15 +1195,18 @@ async function writeCaddy(cfg: Config, previews: Preview[]) {
 
 const previewDir = (cfg: Config, name: string) => join(cfg.dataDir, "previews", name);
 
+/** Text aus Docker für einen Codeblock: ohne Farbcodes, Zugangsdaten und Ausbruch aus dem Block. */
+const plain = (text: string) => redact(text.replace(/\x1b\[[\d;?]*[A-Za-z]/g, "")).replace(/```/g, "'''").trim();
+
 /** Meldet einmal je Stand am Pull Request, dass die Vorschau nicht läuft. */
 async function tellCrash(repo: string, pr: { number: number; sha: string }, crash: { count: number; log: string; told?: boolean }) {
   const mark = `${MARK}preview-failed:${pr.sha} -->`;
   const comments = JSON.parse(await gh(["pr", "view", String(pr.number), "-R", repo, "--json", "comments"])).comments as Comment[];
   if (!comments.some((c) => isFactoryComment(c) && c.body.includes(mark))) {
     await gh(["pr", "comment", String(pr.number), "-R", repo, "--body-file", "-"],
-      `${mark}\n### ⚠️ Keine Vorschau für \`${pr.sha.slice(0, 7)}\`\n\nDie App ist in der Vorschau ${crash.count}-mal abgestürzt, die Factory startet sie für diesen Stand nicht mehr.\n\n` +
-      (crash.log ? "Letzte Ausgabe:\n```\n" + crash.log + "\n```\n\n" : "Die App hat nichts ausgegeben.\n\n") +
-      "_Oft fehlt `install` oder `preview` in `.factory/setup.json`. Ein neuer Stand am Pull Request versucht es wieder, ein Neustart der Factory auch._");
+      `${mark}\n### ⚠️ Keine Vorschau für \`${pr.sha.slice(0, 7)}\`\n\nDie Vorschau ist ${crash.count}-mal gescheitert, die Factory startet sie für diesen Stand nicht mehr. Grund und letzte Ausgabe:\n\n` +
+      "```\n" + crash.log + "\n```\n\n" +
+      "_Beendet sich die App gleich nach dem Start, fehlt oft `install` oder `preview` in `.factory/setup.json`. Ein neuer Stand am Pull Request versucht es wieder, ein Neustart der Factory auch._");
   }
   crash.told = true;
   log("preview:gave-up", { repo, pr: pr.number, sha: pr.sha });
@@ -1227,7 +1231,7 @@ async function syncPreviews(cfg: Config, repo: string, issues: Issue[]) {
       if (w && w.sha === p.sha) {
         const key = `${repo}#${p.issue}`, old = previewCrashes.get(key);
         const out = await docker(["logs", "--tail", "30", p.name]).catch(() => "");
-        previewCrashes.set(key, { sha: p.sha, count: old?.sha === p.sha ? old.count + 1 : 1, log: redact(out).replace(/```/g, "'''").trim().slice(-2000) });
+        previewCrashes.set(key, { sha: p.sha, count: old?.sha === p.sha ? old.count + 1 : 1, log: `${plain(p.reason).slice(0, 500)}\n${plain(out).slice(-2000)}`.trim() });
       }
       await docker(["rm", "-f", p.name]).catch(() => {});
       rmSync(previewDir(cfg, p.name), { recursive: true, force: true });
@@ -1239,16 +1243,15 @@ async function syncPreviews(cfg: Config, repo: string, issues: Issue[]) {
   previews = all.filter((p) => p.repo === repo);
   const usedSlots = new Set(all.map((p) => p.slot));
 
-  for (const [issueNr, pr] of wanted) {
-    if (previews.some((p) => p.issue === issueNr)) continue;
+  const startPreview = async (issueNr: number, pr: { number: number; sha: string }) => {
+    if (previews.some((p) => p.issue === issueNr)) return;
     const crash = previewCrashes.get(`${repo}#${issueNr}`);
     if (crash?.sha === pr.sha && crash.count >= MAX_PREVIEW_CRASHES) {
-      // Eine Störung beim Melden darf die Vorschauen der anderen Pull Requests nicht aufhalten
-      if (!crash.told) await tellCrash(repo, pr, crash).catch((e) => log("preview:error", { repo, issue: issueNr, error: redact(String(e)).slice(0, 300) }));
-      continue;
+      if (!crash.told) await tellCrash(repo, pr, crash);
+      return;
     }
     const slot = Array.from({ length: max }, (_, i) => i + 1).find((s) => !usedSlots.has(s));
-    if (!slot) { log("preview:no-slot", { repo, issue: issueNr }); continue; }
+    if (!slot) { log("preview:no-slot", { repo, issue: issueNr }); return; }
     usedSlots.add(slot);
     const name = `sf-preview-${repo.replace(/[^a-zA-Z0-9]+/g, "-").toLowerCase()}-${issueNr}`;
     const image = await imageFor(cfg, repo);
@@ -1283,6 +1286,10 @@ async function syncPreviews(cfg: Config, repo: string, issues: Issue[]) {
       }
       previewNoticePosted.add(key);
     }
+  };
+  // Scheitert eine Vorschau, bekommen die anderen Pull Requests ihre trotzdem
+  for (const [issueNr, pr] of wanted) {
+    await startPreview(issueNr, pr).catch((e) => log("preview:error", { repo, issue: issueNr, error: redact(String(e)).slice(0, 300) }));
   }
   if (changed) await writeCaddy(cfg, await listPreviews());
 }
