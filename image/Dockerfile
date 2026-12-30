@@ -33,6 +33,7 @@ COPY image/bin/ /usr/local/bin/
 COPY image/entrypoint.sh /factory/entrypoint.sh
 COPY image/preview.sh /factory/preview.sh
 COPY image/improve.sh /factory/improve.sh
+COPY image/merge-check.sh /factory/merge-check.sh
 COPY playbooks/factory.md /factory/playbook.md
 COPY playbooks/inspect.md /factory/inspect.md
 COPY playbooks/improve.md /factory/improve.md

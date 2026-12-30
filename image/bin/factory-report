@@ -85,10 +85,12 @@ case "$STAGE" in
     { echo "$MARK"; echo "### 🔬 Code-Review bestanden, Abnahme folgt"; echo; echo "$SUMMARY";
       if [ -n "$BODY_FILE" ] && [ -f "$BODY_FILE" ]; then echo; cat "$BODY_FILE"; fi; } | comment ;;
   accepted|review)
+    NEXT="Review und Merge machst du. Änderungswünsche einfach hier ins Issue schreiben."
+    if [ -n "${AUTO_MERGE:-}" ]; then NEXT='Die Factory prüft diesen Stand noch einmal und mergt ihn dann selbst. Änderungswünsche einfach hier ins Issue schreiben. Willst du selbst mergen, setz das Label `manuell`.'; fi
     REPORT=""; [ -n "$BODY_FILE" ] && [ -f "$BODY_FILE" ] && REPORT=$(cat "$BODY_FILE")
     { echo "$MARK"; echo "### 👀 Abnahme bestanden, bereit zum Review: $PR_URL"; echo; echo "$SUMMARY";
       [ -n "$REPORT" ] && { echo; echo "$REPORT"; }
-      echo; echo "_Review und Merge machst du. Änderungswünsche einfach hier ins Issue schreiben._"; } | comment
+      echo; echo "_${NEXT}_"; } | comment
     if [ -n "$REPORT" ]; then
       PR_NR="${PR_URL##*/}"
       { echo "<!-- software-factory:acceptance -->"; echo "### ✅ Unabhängige Abnahme"; echo; echo "$REPORT"; } | gh pr comment "$PR_NR" -R "$REPO" --body-file - >/dev/null || true

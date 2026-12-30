@@ -11,7 +11,7 @@
 import { existsSync, readFileSync } from "node:fs";
 
 type Run = {
-  t: string; repo: string; issue: number; phase: "check" | "build" | "inspect" | "accept"; mode?: string;
+  t: string; repo: string; issue: number; phase: "check" | "build" | "inspect" | "accept" | "merge"; mode?: string;
   status: string; seconds: number | null; turns: number | null; costUsd: number | null; model?: string;
 };
 
@@ -22,12 +22,12 @@ const repoFilter = arg("--repo");
 const since = arg("--seit"), until = arg("--bis");
 
 if (!existsSync(file)) { console.log(`Noch keine Daten (${file} fehlt).`); process.exit(0); }
-let runs: Run[] = readFileSync(file, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l));
-if (days > 0) runs = runs.filter((r) => Date.now() - Date.parse(r.t) <= days * 86400000);
-if (repoFilter) runs = runs.filter((r) => r.repo.includes(repoFilter));
-if (since) runs = runs.filter((r) => r.t >= since);
-if (until) runs = runs.filter((r) => r.t < until);
-if (runs.length === 0) { console.log("Keine Läufe im gewählten Zeitraum."); process.exit(0); }
+const all: Run[] = readFileSync(file, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l));
+const chosen = all.filter((r) => (!(days > 0) || Date.now() - Date.parse(r.t) <= days * 86400000)
+  && (!repoFilter || r.repo.includes(repoFilter)) && (!since || r.t >= since) && (!until || r.t < until));
+// Der automatische Merge läuft ohne Agent: eigene Zeile, nicht Teil der Läufe
+const merges = chosen.filter((r) => r.phase === "merge"), runs = chosen.filter((r) => r.phase !== "merge");
+if (chosen.length === 0) { console.log("Keine Läufe im gewählten Zeitraum."); process.exit(0); }
 
 const sum = (xs: number[]) => xs.reduce((a, b) => a + b, 0);
 const avg = (xs: number[]) => (xs.length ? sum(xs) / xs.length : 0);
@@ -58,6 +58,7 @@ const summary = {
   entwicklung: { laeufe: builds.length, schnittSek: avg(builds.map((r) => r.seconds ?? 0)), schnittSchritte: avg(builds.map((r) => r.turns ?? 0)), aenderungswuensche: builds.filter((r) => r.mode === "change-request").length, rueckgaben: builds.filter((r) => r.mode === "rework").length, konflikte: builds.filter((r) => r.mode === "conflict").length },
   codeReview: { laeufe: inspects.length, bestanden: inspects.filter((r) => r.status === "accepting").length, zurueckgegeben: inspects.filter((r) => r.status === "working").length, nichtBestandenMensch: inspects.filter((r) => r.status === "unresolved").length },
   abnahme: { laeufe: accepts.length, bestanden: accepts.filter((r) => r.status === "review").length, zurueckgegeben: accepts.filter((r) => r.status === "working").length, nichtBestandenMensch: accepts.filter((r) => r.status === "unresolved").length, beimErstenMalBestanden: firstPass, mitAbnahme: firstAccept.length },
+  autoMerge: { gemergt: merges.filter((r) => r.status === "merged").length, pruefungen: merges.filter((r) => r.status !== "merged").length, rot: merges.filter((r) => r.status === "red").length },
   fehlgeschlagen: runs.filter((r) => r.status === "failed").length,
   abgebrochen: runs.filter((r) => r.status === "aborted").length,
   kostenGegenwertUsd: sum(runs.map((r) => r.costUsd ?? 0)),
@@ -83,6 +84,7 @@ console.log(`\nAbnahme                      ${accepts.length} Läufe`);
 console.log(`  beim ersten Mal bestanden  ${firstPass} von ${firstAccept.length} (${pct(firstPass, firstAccept.length)})`);
 console.log(`  zurückgegeben              ${summary.abnahme.zurueckgegeben}`);
 console.log(`  nicht bestanden (du entsch.) ${summary.abnahme.nichtBestandenMensch}`);
+if (merges.length) console.log(`\nAutomatischer Merge          ${summary.autoMerge.gemergt} gemergt · ${summary.autoMerge.pruefungen} Prüfungen, davon rot ${summary.autoMerge.rot}`);
 console.log(`\nFehlgeschlagen               ${summary.fehlgeschlagen}`);
 console.log(`Abgebrochen, neu gestartet   ${summary.abgebrochen}`);
 console.log(`Kosten-Gegenwert (API-Preis) ${usd(summary.kostenGegenwertUsd)}  · läuft über dein Abo, zählt gegen dessen Limits\n`);
