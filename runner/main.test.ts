@@ -1492,7 +1492,9 @@ test("Abnahme ohne Prüfkette: nur wenn der Bau hier grün war und der Runner si
   assert.equal(await abnahme(undefined, {}, "manuell"), false);
   assert.equal(satz, "Mensch");
   assert.equal(await abnahme(undefined, { autoMerge: undefined }), false);
+  assert.equal(satz, "Mensch");
   assert.equal(await abnahme(undefined, { autoMerge: { "a/b": { on: true, manual: "^x" } } }), false);
+  assert.equal(satz, "Mensch");
   const stand = (c: Config) => join(c.dataDir, "state", "a__b__7.built.json");
   assert.equal(await abnahme((c) => rmSync(stand(c))), false);
   assert.equal(satz, "Runner"); // voll geprüft, gemergt wird trotzdem automatisch
@@ -1502,8 +1504,10 @@ test("Abnahme ohne Prüfkette: nur wenn der Bau hier grün war und der Runner si
   compareErrors = 0;
   workflows = true;
   assert.equal(await abnahme(), false);
+  assert.equal(satz, "Mensch");
   workflows = false; baseChecks = { lint: "x" };
   assert.equal(await abnahme(), false);
+  assert.equal(satz, "Mensch");
   baseChecks = { test: "x" }; changed = [{ filename: "CLAUDE.md" }];
   assert.equal(await abnahme(), false);
   assert.equal(satz, "Mensch");
@@ -1511,7 +1515,7 @@ test("Abnahme ohne Prüfkette: nur wenn der Bau hier grün war und der Runner si
   // Den Bau nimmt der Runner dann schon nicht an, hier zählt nur die Abnahme
   try { const c = cfg(AUTO as any); await inspected(c, PASSED); mkdirSync(join(c.dataDir, "state"), { recursive: true });
     writeFileSync(stand(c), JSON.stringify({ sha: headSha })); writeFileSync(join(c.dataDir, "state", "a__b__7.inspect.json"), JSON.stringify({ passed: headSha }));
-    assert.doesNotMatch((await start(c, "accepting", "B", [GEBAUT, GEPRUEFT])).run!, /sf\.light/);
+    assert.doesNotMatch((await start(c, "accepting", "B", [GEBAUT, GEPRUEFT])).run!, /sf\.light|AUTO_MERGE/);
   } finally { protectedPaths = undefined; }
 }));
 
