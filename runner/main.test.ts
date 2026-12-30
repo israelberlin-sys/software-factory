@@ -871,10 +871,12 @@ test("Braucht: gängige Schreibweisen gelten, unklare fragen nach, gewöhnlicher
   for (const [body, needs] of [
     ["**Braucht:** #120", [120]], ["**Braucht**: #120", [120]], ["__Braucht:__ #120", [120]], ["- braucht: #120 und #121.", [120, 121]],
     ["Braucht: #120 #121", [120, 121]], ["- [ ] Braucht: #120", [120]], ["1. Braucht : #120", [120]], ["Braucht: #120\n\nBraucht: #121, #120", [120, 121]],
+    // Ein Beispiel im Codeblock hält lieber sichtbar auf, als dass eine echte Zeile dahinter still übersehen wird
+    ["Der Marker `<!--` fehlt.\nBraucht: #120", [120]], ["- ```js\n  x\n  ```\nBraucht: #120", [120]], ["```\n~~~\n```\nBraucht: #120", [120]],
   ] as [string, number[]][]) assert.deepEqual(readNeeds(body), { needs, unclear: false }, body);
-  for (const body of ["Braucht: 120", "Braucht #120", "Braucht: GH-120", "Braucht:\n- #120\n- #121", "## Braucht\n\n#120", "Braucht: " + Array.from({ length: 21 }, (_, i) => `#${i + 1}`).join(", ")])
+  for (const body of ["Braucht: 120", "Braucht #120", "Braucht: GH-120", "Braucht:\n- #120\n- #121", "## Braucht\n\n#120", "Braucht:\n- PROJ-3", "Braucht:\n- 120", "Braucht:\n- Login (#120)", "Braucht: " + Array.from({ length: 21 }, (_, i) => `#${i + 1}`).join(", ")])
     assert.equal(readNeeds(body).unclear, true, body);
-  for (const body of ["Braucht: Farbe #1a2b3c", "Braucht: 2 Spalten", "Braucht:\n- mehr Platz", "```\nBraucht: #120\n```", "<!-- Beispiel:\nBraucht: #120\n-->", "> Braucht: #120"])
+  for (const body of ["Braucht: Farbe #1a2b3c", "Braucht: 2 Spalten", "Braucht:\n- mehr Platz", "> Braucht: #120"])
     assert.deepEqual(readNeeds(body), { needs: [], unclear: false }, body);
 });
 
@@ -887,6 +889,7 @@ test("Braucht: bösartiger Text hält den Runner nicht auf", () => {
 test("Braucht: gelöschtes Issue, Kreis und Stand der Voraussetzung stehen im Hinweis", async () => {
   assert.match((await wartet(cfg(), { 120: "This issue was deleted (HTTP 410)" })).comment, /#120.*gibt es nicht/);
   assert.match((await wartet(cfg(), { 120: { ...OFFEN, body: "Braucht: #7" } })).comment, /#120 wartet selbst auf dieses Issue/);
+  assert.doesNotMatch((await wartet(cfg(), { 120: { ...OFFEN, body: "Braucht: #7", labels: [{ name: "factory:working" }] } })).comment, /wartet selbst/);
   assert.match((await wartet(cfg(), { 120: { ...OFFEN, labels: [{ name: "factory" }, { name: "factory:rejected" }] } })).comment, /#120 \(Abgelehnt\)/);
   assert.match((await wartet(cfg(), { 120: OFFEN })).comment, /#120 \(nicht bei der Factory\)/);
 });

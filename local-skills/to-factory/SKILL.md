@@ -36,7 +36,7 @@ Ist das Issue geschlossen, das sagen und aufhören. Hat es schon das Label `fact
 
 Die Spec ist dann das Issue selbst und läuft über den Workflow `pocock`. Die Wege unten entfallen.
 
-1. Das Issue ist offen und hat alle Abschnitte der Spec? Sonst abbrechen und sagen, was fehlt. Dann die „Prüfungen für jeden Weg“. Eine nötige Zeile `Braucht: #…` kommt jetzt in den Text, mit Zustimmung des Nutzers, denn der Text ist die Spec.
+1. Das Issue ist offen und hat alle Abschnitte der Spec? Sonst abbrechen und sagen, was fehlt. Dann die „Prüfungen für jeden Weg“. Eine nötige Zeile `Braucht: #…` kommt jetzt ganz oben in den Text, mit Zustimmung des Nutzers, denn der Text ist die Spec.
 2. `git fetch origin` und prüfen, dass `GLOSSARY.md` und `docs/adr/` auf dem Standard-Branch auf GitHub aktuell sind. Fehlt etwas: fragen, ob du committen und pushen sollst.
 3. Fragen, ob der Nutzer die Spec im Issue gelesen hat und freigibt. Ohne klares Ja nicht weiter: Mit dem nächsten Schritt beginnt der Server.
 4. Beide Labels in einem Befehl: `gh issue edit <nummer> --add-label pocock --add-label factory`

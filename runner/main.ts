@@ -1412,39 +1412,35 @@ async function findConflict(cfg: Config, repo: string, issue: Issue, s: IssueSta
 const MAX_NEEDS = 20; // jede Nummer kostet je Durchlauf bis zu eine Abfrage
 /**
  * Voraussetzungen aus dem Issue-Text: eigene Zeile `Braucht: #120, #121`, auch als Listenpunkt oder fett. `unclear` = eine
- * Nummer steht da, aber in anderer Form. Dann lieber nachfragen als still starten. Codeblöcke, HTML-Kommentare, Zitate und
- * Sätze ohne Nummer zählen nicht. Zeilenweise und mit Längengrenze, weil der Text von Fremden stammen kann.
+ * Nummer steht da, aber in anderer Form. Dann lieber nachfragen als still starten. Zitate und Sätze ohne Nummer zählen nicht,
+ * Codeblöcke schon: Sonst ginge hinter einem falsch erkannten Block eine echte Zeile verloren. Zeilenweise und mit Längengrenze, weil der Text von Fremden stammen kann.
  */
 export function readNeeds(body: string): { needs: number[]; unclear: boolean } {
   const needs = new Set<number>();
-  let unclear = false, fence = false, hidden = false, heading = false; // heading = „Braucht:“ ohne Inhalt, Nummern folgen vielleicht
+  const number = /#\d+(?!\w)|^\d+(?:[\s,]+\d+)*$|(?:PROJ|GH)-\d|\/(?:issues|pull)\/\d/i;
+  let unclear = false, heading = false; // heading = „Braucht:“ ohne Inhalt, Nummern folgen vielleicht
   for (const full of body.split(/\r?\n/)) {
-    if (hidden) { hidden = !full.includes("-->"); continue; }
-    if (/^ {0,3}(?:```|~~~)[^`]*$/.test(full)) { fence = !fence; continue; }
-    if (fence) continue;
-    const start = full.lastIndexOf("<!--");
-    hidden = start >= 0 && !full.includes("-->", start);
     const line = full.slice(0, 500);
-    if (heading && line.trim()) { unclear ||= /^[\s*_+\-\d.[\]]*#\d+(?!\w)/.test(line); heading = false; }
+    if (heading && line.trim()) { unclear ||= number.test(line.replace(/^\s*(?:[-*+]\s+|\d+\.\s+)?/, "").trim()) && !/Braucht/i.test(line); heading = false; }
     const m = line.match(/^[\s*_#+\-\d.[\]]*Braucht[\s*_]*(:?)(.*)$/i);
     if (!m) continue;
     const rest = m[2].replace(/^[\s*_]+/, "").replace(/[\s*_.]+$/, "");
     const list = /^#\d+(?:(?:\s*,\s*|\s+und\s+|\s+)#\d+)*$/i.test(rest);
     if (!rest) heading = true;
     else if (list && m[1] && full.length <= 500) for (const n of rest.matchAll(/#(\d+)/g)) needs.add(Number(n[1]));
-    else if (list || (m[1] && /#\d+(?!\w)|^\d+(?:[\s,]+\d+)*$|(?:PROJ|GH)-\d|\/(?:issues|pull)\/\d/i.test(rest))) unclear = true;
+    else if (list || (m[1] && number.test(rest))) unclear = true;
   }
   return needs.size > MAX_NEEDS ? { needs: [], unclear: true } : { needs: [...needs], unclear };
 }
 
 /** Voraussetzung nachschlagen. Nur 404 und 410 heißen „gibt es nicht“, eine Störung wirft und der nächste Durchlauf versucht es wieder. */
-async function lookupNeed(repo: string, n: number, listed: Issue[]): Promise<{ state: "done" | "open" | "dropped" | "missing"; label?: string; body?: string }> {
+async function lookupNeed(repo: string, n: number, listed: Issue[]): Promise<{ state: "done" | "open" | "dropped" | "missing"; label?: string; body?: string; notStarted?: boolean }> {
   let x: any = listed.find((i) => i.number === n); // offene Issues der Factory sind schon geladen
   try { x = x ? { ...x, state: "open" } : JSON.parse(await gh(["api", `repos/${repo}/issues/${n}`])); }
   catch (e) { if (/\(HTTP 4(?:04|10)\)/.test(String(e))) return { state: "missing" }; throw e; }
   const stage = stageOf({ labels: x.labels ?? [] });
   if (stage === "done") return { state: "done" }; // gemergt, aber noch nicht geschlossen
-  if (x.state !== "closed") return { state: "open", label: stage ? STATUS[stage]?.name : x.labels?.some((l: any) => l.name.startsWith("factory")) ? undefined : "nicht bei der Factory", body: x.body ?? "" };
+  if (x.state !== "closed") return { state: "open", label: stage ? STATUS[stage]?.name : x.labels?.some((l: any) => l.name.startsWith("factory")) ? undefined : "nicht bei der Factory", body: x.body ?? "", notStarted: !stage || stage === "new" || stage === "rejected" };
   if (x.pull_request) return { state: x.pull_request.merged_at ? "done" : "dropped" };
   return { state: ["not_planned", "duplicate"].includes(x.state_reason) ? "dropped" : "done" };
 }
@@ -1455,9 +1451,9 @@ async function isWaiting(cfg: Config, repo: string, issue: Issue, saved: IssueSt
   if (unclear) problems.push(`Die Zeile \`Braucht:\` ist nicht lesbar. Schreib sie so, ohne weiteren Text: \`Braucht: #120, #121\`. Es zählen nur Nummern aus diesem Repo, höchstens ${MAX_NEEDS}.`);
   for (const n of needs) {
     if (n === issue.number) { problems.push(`#${n} ist dieses Issue selbst.`); continue; }
-    const { state, label, body } = await lookupNeed(repo, n, listed);
+    const { state, label, body, notStarted } = await lookupNeed(repo, n, listed);
     if (state === "open") open.push(label ? `#${n} (${label})` : `#${n}`);
-    if (body && readNeeds(body).needs.includes(issue.number)) problems.push(`#${n} wartet selbst auf dieses Issue. So startet keins von beiden.`);
+    if (body && notStarted && readNeeds(body).needs.includes(issue.number)) problems.push(`#${n} wartet selbst auf dieses Issue. So startet keins von beiden.`);
     if (state === "dropped") problems.push(`#${n} wurde geschlossen, aber nicht umgesetzt.`);
     if (state === "missing") problems.push(`#${n} gibt es nicht.`);
   }
