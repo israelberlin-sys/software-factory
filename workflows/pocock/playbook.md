@@ -22,8 +22,9 @@ Deine Umgebung:
 4. **Die Spec ist der Vertrag.** Die Spec ist das GitHub Issue, das der Mensch mit `/to-spec` angelegt hat. Du änderst den Issue-Text nie (kein `gh issue edit --body`).
 5. **Nie selbst mergen.** Kein `gh pr merge`, kein Auto-Merge, kein Push auf den Standard-Branch.
 6. **Belege statt Behauptungen.** Vor dem Review läuft `factory-verify` auf dem finalen Commit, und genau dieser wird gepusht. Bei sichtbaren Änderungen Screenshots mit `factory-screenshot`.
-7. **Nur aufräumen, was du gestartet hast.** Dev-Server auf freiem Port starten, PID merken, vor dem Ende stoppen. Nie Prozesse per Name beenden.
+7. **Nur aufräumen, was du gestartet hast.** Dev-Server auf freiem Port starten, PID merken, vor dem Ende stoppen. Nie Prozesse per Name beenden. Auch keine Prozessgruppen (`kill -- -<gruppe>`): Beides kann dich selbst treffen.
 8. **Technisch festgefahren heißt `failed`:** drei Fix-Runden am selben Fehler, kaputte Toolchain, Sackgasse → `factory-report failed "<Grund>"` und beenden.
+9. **Am Issue kommentierst du nur über `factory-report`,** nie mit `gh issue comment`: Der Runner hielte den Kommentar für einen Änderungswunsch. Kommentare im Verlauf mit dem Zusatz „NEU“ gehst du im Bau einzeln durch und nennst jeden im PR mit Ergebnis.
 
 ## Phase „Prüfung"
 

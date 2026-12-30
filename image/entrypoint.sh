@@ -55,13 +55,14 @@ set +e
 if [ "$WORKFLOW" = "pocock" ] && [ "$PHASE" = "build" ]; then
   /factory/pocock-build.sh "$PLAYBOOK"
 else
-claude -p "$(cat /work/prompt.md)" \
+# Der Auftrag kommt über stdin: In der Befehlszeile träfe ihn jedes „pkill -f“ mit einem Wort aus dem Issue
+claude -p \
   --append-system-prompt-file "$PLAYBOOK" \
   --add-dir "/factory/workflows/$WORKFLOW" \
   --model "$MODEL" \
   --dangerously-skip-permissions \
   --output-format stream-json --verbose \
-  > /work/claude.jsonl 2> /work/claude.err
+  < /work/prompt.md > /work/claude.jsonl 2> /work/claude.err
 fi
 CODE=$?
 set -e

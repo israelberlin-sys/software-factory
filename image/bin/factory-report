@@ -56,7 +56,7 @@ gh issue edit "$ISSUE" -R "$REPO" "${ARGS[@]}" >/dev/null
 
 MARK="<!-- software-factory:$STATUS:$PHASE -->"
 [ "$STAGE" = "rework" ] && MARK="<!-- software-factory:rework:$PHASE -->"
-comment() { gh issue comment "$ISSUE" -R "$REPO" --body-file - >/dev/null; }
+comment() { FACTORY_COMMENT=1 gh issue comment "$ISSUE" -R "$REPO" --body-file - >/dev/null; }
 
 case "$STAGE" in
   approved)

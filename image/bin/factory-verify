@@ -34,7 +34,7 @@ record() { # Name, Befehl, Exit-Code, Ausgabe
   tail=$(printf "%s" "$4" | tail -n 25)
   if [ "$3" -eq 0 ]; then echo "  ✓ bestanden"; icon="✅"; else echo "  ✗ fehlgeschlagen (Exit $3)"; printf "%s\n" "$tail"; echo "  Ganze Ausgabe: $log"; icon="❌ Exit $3"; FAILED=1; fi
   MD+="| $1 | \`$2\` | $icon |\n"
-  RESULTS=$(jq --arg n "$1" --arg c "$2" --argjson e "$3" --arg t "$tail" '. + [{name:$n, cmd:$c, exit:$e, tail:$t}]' <<<"$RESULTS")
+  RESULTS=$(jq --arg n "$1" --arg c "$2" --argjson e "$3" --arg t "$tail" --argjson s $((SECONDS - BEGIN)) '. + [{name:$n, cmd:$c, exit:$e, seconds:$s, tail:$t}]' <<<"$RESULTS")
 }
 
 # Schlüsselsuche, fest eingebaut und unabhängig von setup.json. Geprüft werden nur die Commits des
@@ -74,12 +74,12 @@ scan_secrets() {
 }
 
 echo "▶ secrets: gitleaks"
-OUT=$(scan_secrets); record secrets "gitleaks git (Commits des Branches)" $? "$OUT"
+BEGIN=$SECONDS; OUT=$(scan_secrets); record secrets "gitleaks git (Commits des Branches)" $? "$OUT"
 
 while IFS=$'\t' read -r NAME CMD; do
   [ -z "$NAME" ] && continue
   echo "▶ $NAME: $CMD"
-  OUT=$(bash -lc "$CMD" </dev/null 2>&1); record "$NAME" "$CMD" $? "$OUT"
+  BEGIN=$SECONDS; OUT=$(bash -lc "$CMD" </dev/null 2>&1); record "$NAME" "$CMD" $? "$OUT"
 done <<< "$CHECKS"
 
 jq -n --arg sha "$SHA" --argjson r "$RESULTS" --argjson ok $([ $FAILED -eq 0 ] && echo true || echo false) \

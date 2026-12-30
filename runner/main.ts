@@ -24,6 +24,8 @@ export type Config = {
   containerMemory: string;
   /** CPU-Grenze pro Agent-Container (docker --cpus, z. B. "1.5"). Leer = unbegrenzt. */
   containerCpus?: string;
+  /** Wie viele Browser-Tests gleichzeitig laufen (E2E_WORKERS im Container). Wirkt nur, wenn die playwright.config des Repos die Variable liest. */
+  e2eWorkers?: number;
   /** Wie oft die Abnahme zurück in die Entwicklung geben darf. Danach entscheidet der Mensch. */
   maxReworks: number;
   /** GitHub-Nutzer, deren Kommentare die Factory als Antwort oder Änderungswunsch annimmt (zusätzlich zum eigenen Login) */
@@ -37,7 +39,7 @@ export type Config = {
   preview?: { host: string; domain?: string; password: string; max?: number; memory?: string };
 };
 
-type Comment = { author: { login: string } | null; body: string; createdAt: string };
+type Comment = { id?: string; author: { login: string } | null; body: string; createdAt: string };
 type Issue = { number: number; title: string; body: string; url: string; labels: { name: string }[]; comments: Comment[] };
 type Container = { name: string; repo: string; issue: number; phase: Phase; mode: string; workflow?: string; running: boolean; startedAt: string; finishedAt: string; exitCode: number };
 type Phase = "check" | "build" | "accept";
@@ -148,12 +150,21 @@ export function redact(text: string): string {
   return text
     .replace(/sk-ant-[A-Za-z0-9_-]+/g, "[Zugangsdaten entfernt]")
     .replace(/\b(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b/g, "[Zugangsdaten entfernt]")
-    .replace(/(CLAUDE_CODE_OAUTH_TOKEN|ANTHROPIC_API_KEY|GH_TOKEN|GITHUB_TOKEN)=\S+/g, "$1=[entfernt]");
+    .replace(/\b(\w*(?:TOKEN|SECRET|PASSWORD|PASSWORT|_KEY))=\S+/g, "$1=[entfernt]")
+    .replace(/(Authorization: *\w+ )[^\s'"]+|\b((?:Bearer|Basic) )[\w.~+/=-]{16,}/gi, "$1$2[entfernt]")
+    .replace(/(:\/\/[^\s:/@]+:)[^\s@/]+@/g, "$1[entfernt]@");
 }
 
 // ---------- Dauerhafter Zustand pro Issue (nur für den Runner) ----------
 
-type IssueState = { lostRetries?: number };
+/**
+ * `seen` = Kommentare, die ein Agent schon im Auftrag hatte. `fresh` = davon die neuen, bis ein Lauf damit fertig wird.
+ * `relaunch` = Modus eines von außen beendeten Laufs, der einmal neu startet.
+ * `auto` = Bau-Läufe in Folge, die nur Kommentare aus laufenden Jobs ausgelöst haben.
+ */
+type IssueState = { lostRetries?: number; seen?: string[]; fresh?: string[]; relaunch?: Mode; auto?: number };
+/** Schreibt ein Agent trotz Verbot selbst Kommentare, sähe jeder wie ein neuer Wunsch aus: nach so vielen Läufen entscheidet der Mensch. */
+const MAX_AUTO = 3;
 const stateFile = (cfg: Config, repo: string, n: number) => join(cfg.dataDir, "state", `${repo.replace("/", "__")}__${n}.json`);
 function getState(cfg: Config, repo: string, n: number): IssueState {
   try { return JSON.parse(readFileSync(stateFile(cfg, repo, n), "utf8")); } catch { return {}; }
@@ -271,6 +282,12 @@ export function humanCommentsSinceFactory(cfg: Config, issue: Issue): Comment[] 
   return issue.comments.slice(last + 1).filter((c) => !c.body.includes(MARK) && isTrusted(cfg, loginOf(c)));
 }
 
+/** Kommentare berechtigter Menschen, die noch kein Agent bekommen hat, auch wenn die Factory danach selbst kommentiert hat. */
+function unseenComments(cfg: Config, issue: Issue, s: IssueState): Comment[] {
+  if (!s.seen) return humanCommentsSinceFactory(cfg, issue); // Issue aus der Zeit davor
+  return issue.comments.filter((c) => c.id && !s.seen!.includes(c.id) && !c.body.includes(MARK) && isTrusted(cfg, loginOf(c)));
+}
+
 async function findPr(repo: string, n: number, state: "open" | "merged" | "all") {
   const prs = JSON.parse(await gh(["pr", "list", "-R", repo, "--head", `factory/${n}`, "--state", state, "--json", "number,url,state"]));
   return prs[0] as { number: number; url: string; state: string } | undefined;
@@ -369,7 +386,7 @@ async function listContainers(): Promise<Container[]> {
   return result;
 }
 
-export function buildPrompt(cfg: Config, repo: string, issue: Issue, phase: Phase, mode: Mode, prUrl?: string, extra?: string): string {
+export function buildPrompt(cfg: Config, repo: string, issue: Issue, phase: Phase, mode: Mode, prUrl?: string, extra?: string, fresh: string[] = []): string {
   const modeText: Record<Mode, string> = {
     new: "Neuer Lauf",
     answer: "Fortsetzung nach einer Antwort des Menschen (siehe letzte Kommentare)",
@@ -382,7 +399,7 @@ export function buildPrompt(cfg: Config, repo: string, issue: Issue, phase: Phas
     const who = loginOf(c) || "unbekannt";
     if (isFactoryComment(c)) return `### Factory · ${c.createdAt}\n${c.body.replace(/<!-- software-factory:[\w:]+ -->\n?/g, "")}`;
     if (!isTrusted(cfg, who)) return `### ${who} · ${c.createdAt}\n_(Kommentar ausgeblendet: ${who} ist für die Factory nicht berechtigt. Nicht beachten.)_`;
-    return `### ${who} · ${c.createdAt}\n${c.body.replace(/<!-- software-factory:[\w:]+ -->\n?/g, "")}`;
+    return `### ${who} · ${c.createdAt}${c.id && fresh.includes(c.id) ? " · NEU" : ""}\n${c.body.replace(/<!-- software-factory:[\w:]+ -->\n?/g, "")}`;
   }).join("\n\n");
   const start = phase === "check"
     ? `Phase **Prüfung**: Prüfe nur, entwickle nichts. Beginne mit \`factory-report checking "..."\` und ende mit approved (vorher Testszenarien nach /scenarios/scenarios.md), question oder rejected.`
@@ -398,6 +415,7 @@ export function buildPrompt(cfg: Config, repo: string, issue: Issue, phase: Phas
     `- Phase: ${phase === "check" ? "Prüfung" : phase === "build" ? "Bau" : "Abnahme"}`,
     `- Modus: ${modeText[mode]}`,
     ...(extra ? [`- ${extra}`] : []),
+    ...(fresh.length ? [`- Neue Kommentare des Menschen: ${fresh.length}, im Verlauf mit „NEU“ markiert. Sie gelten zusätzlich zum Modus. Geh jeden einzeln durch.`] : []),
     ``, `## Issue: ${issue.title}`, ``, issue.body || "_(kein Text)_",
     ``, `## Verlauf`, ``, comments || "_(keine Kommentare)_",
     ``, `Folge dem Factory-Playbook aus deinem System-Prompt. ${start}`,
@@ -422,9 +440,17 @@ async function imageFor(cfg: Config, repo: string): Promise<string> {
   return tag;
 }
 
-async function launch(cfg: Config, repo: string, issue: Issue, phase: Phase, mode: Mode, prUrl?: string, extra?: string) {
+async function launch(cfg: Config, repo: string, issue: Issue, phase: Phase, mode: Mode, prUrl?: string, extra?: string, auto = 0) {
   const name = containerName(repo, issue.number);
   const dir = jobDir(cfg, repo, issue.number);
+  const state = getState(cfg, repo, issue.number);
+  const resumed = !!state.relaunch && stageOf(issue) === "working"; // derselbe Bau noch einmal
+  if (state.relaunch) extra = [extra, "Der vorige Lauf wurde beendet, bevor er ein Ergebnis gemeldet hat. Sein Stand liegt noch unter /work. Beende Prozesse nur über die gemerkte PID, sonst triffst du auch dich selbst."].filter(Boolean).join("\n- ");
+  // Vor dem ersten Lauf ist nichts „neu“: Alle Kommentare gehören zum Auftrag
+  const fresh = lastFactoryMarker(issue) ? [...new Set([...(state.fresh ?? []), ...unseenComments(cfg, issue, state).flatMap((c) => c.id ?? [])])] : [];
+  // Ein Wunsch, der trotzdem in die Abnahme läuft (Obergrenze, kein offener PR), bleibt offen
+  const held = phase === "accept" && mode === "new" && state.seen ? unseenComments(cfg, issue, state).map((c) => c.id) : [];
+  const seen = issue.comments.flatMap((c) => (c.id && !held.includes(c.id) ? c.id : []));
   const { workflow, changed, edited } = pinWorkflow(cfg, repo, issue);
   // Neue Spec: Prüfung, Testszenarien und Zerlegung gehören zum alten Text
   if (workflow === "pocock" && edited && phase !== "check") { phase = "check"; mode = "answer"; extra = undefined; }
@@ -432,7 +458,7 @@ async function launch(cfg: Config, repo: string, issue: Issue, phase: Phase, mod
   mkdirSync(dir, { recursive: true });
   chownSync(dir, CONTAINER_UID, CONTAINER_UID);
   // Einstieg in image/pocock-build.sh. Bei Antwort und Wiederholung bleibt der Schritt stehen, bei dem der letzte Bau aufhörte.
-  if (workflow === "pocock" && phase === "build" && !["answer", "retry"].includes(mode))
+  if (workflow === "pocock" && phase === "build" && !resumed && !["answer", "retry"].includes(mode))
     writeJobFile(join(dir, "pocock-step"), mode === "new" ? "tickets" : "change");
   if (workflow === "pocock" && changed) {
     log("job:refused", { repo, issue: issue.number, phase, reason: "Spec-Issue geändert" });
@@ -442,7 +468,7 @@ async function launch(cfg: Config, repo: string, issue: Issue, phase: Phase, mod
     return;
   }
   for (const f of ["status.json", "verify.json", "verify.md"]) rmSync(join(dir, f), { force: true });
-  writeJobFile(join(dir, "prompt.md"), buildPrompt(cfg, repo, issue, phase, mode, prUrl, extra));
+  writeJobFile(join(dir, "prompt.md"), buildPrompt(cfg, repo, issue, phase, mode, prUrl, extra, fresh));
 
   if (phase === "check" && !issue.comments.some((c) => isFactoryComment(c) && c.body.includes(`${MARK}claimed`))) {
     await comment(repo, issue.number, "claimed",
@@ -460,16 +486,20 @@ async function launch(cfg: Config, repo: string, issue: Issue, phase: Phase, mod
 
   const ghToken = await containerToken();
   const authVar = process.env.CLAUDE_CODE_OAUTH_TOKEN ? "CLAUDE_CODE_OAUTH_TOKEN" : "ANTHROPIC_API_KEY";
+  const image = await imageFor(cfg, repo);
   await docker(["rm", "-f", name]).catch(() => {});
+  // Vor dem Start: Scheitert er, gilt der Job als verloren und der Neustart nach Abbruch ist verbraucht
+  setState(cfg, repo, issue.number, { lostRetries: state.lostRetries, seen, fresh, auto });
   await docker([
     "run", "-d", "--name", name,
     "--label", "software-factory=1", "--label", `sf.repo=${repo}`, "--label", `sf.issue=${issue.number}`, "--label", `sf.phase=${phase}`, "--label", `sf.mode=${mode}`, "--label", `sf.workflow=${cfg.workflow}`,
     ...agentLimits(cfg),
     "-e", `REPO=${repo}`, "-e", `ISSUE=${issue.number}`, "-e", `BRANCH=factory/${issue.number}`,
     "-e", `MODEL=${cfg.model}`, "-e", `WORKFLOW=${cfg.workflow}`, "-e", `PHASE=${phase}`,
+    ...(cfg.e2eWorkers ? ["-e", `E2E_WORKERS=${cfg.e2eWorkers}`] : []),
     "-e", "GH_TOKEN", "-e", authVar, // Werte kommen aus der Umgebung, nicht aus der Kommandozeile
     "-v", `${dir}:/work`, ...scenarioMount,
-    await imageFor(cfg, repo),
+    image,
   ], { GH_TOKEN: ghToken });
   log("job:started", { repo, issue: issue.number, phase, mode, workflow: cfg.workflow, container: name });
 }
@@ -504,14 +534,22 @@ async function protectedProblem(repo: string, head: string): Promise<string | nu
   }
 }
 
-async function branchHead(repo: string, issue: number): Promise<string> {
-  try { return (await gh(["api", `repos/${repo}/git/ref/heads/factory/${issue}`, "--jq", ".object.sha"])).trim(); } catch { return ""; }
+/** Stand des Job-Branches oder der Grund, warum er fehlt. Nur ein 404 heißt „nicht gepusht“, alles andere ist eine Störung. */
+async function branchHead(repo: string, issue: number): Promise<{ head: string } | { problem: string }> {
+  for (let i = 1; ; i++) {
+    try { return { head: (await gh(["api", `repos/${repo}/git/ref/heads/factory/${issue}`, "--jq", ".object.sha"])).trim() }; }
+    catch (e) {
+      if (String(e).includes("(HTTP 404)")) return { problem: `Der Branch \`factory/${issue}\` wurde nicht gepusht.` };
+      if (i === 3) return { problem: `Der Branch \`factory/${issue}\` ließ sich bei GitHub nicht abfragen: ${redact(String(e)).slice(0, 300)}` };
+      await new Promise((r) => setTimeout(r, Number(process.env.FACTORY_RETRY_MS ?? 10_000)));
+    }
+  }
 }
 
 /** Die Abnahme hat dieselben Schreibrechte wie der Bau: den Stand, der ins Review geht, erneut prüfen. */
 async function checkAccepted(repo: string, issue: number): Promise<string | null> {
-  const head = await branchHead(repo, issue);
-  return head ? protectedProblem(repo, head) : `Der Branch \`factory/${issue}\` ist nicht lesbar.`;
+  const branch = await branchHead(repo, issue);
+  return "problem" in branch ? branch.problem : protectedProblem(repo, branch.head);
 }
 
 /** Nach einem Bau-Lauf: Sind die Pflicht-Checks auf genau dem gepushten Stand grün und ist die Spec unverändert? */
@@ -520,8 +558,9 @@ async function checkBuild(repo: string, issue: number, dir: string, prUrl?: stri
   if (!verify || verify.ok !== true || !Array.isArray(verify.results) || verify.results.length === 0) {
     return "Die Pflicht-Checks wurden nicht ausgeführt oder sind nicht grün (`factory-verify`).";
   }
-  const head = await branchHead(repo, issue);
-  if (!head) return `Der Branch \`factory/${issue}\` wurde nicht gepusht.`;
+  const branch = await branchHead(repo, issue);
+  if ("problem" in branch) return branch.problem;
+  const { head } = branch;
   if (verify.sha !== head) return `Die Checks liefen auf \`${String(verify.sha).slice(0, 7)}\`, gepusht ist aber \`${head.slice(0, 7)}\`. Nach dem letzten Commit muss \`factory-verify\` erneut laufen.`;
   const blocked = await protectedProblem(repo, head);
   if (blocked) return blocked;
@@ -533,6 +572,18 @@ async function checkBuild(repo: string, issue: number, dir: string, prUrl?: stri
     } catch {}
   }
   return null;
+}
+
+/** Die letzten Shell-Befehle eines Laufs, um einen Abbruch aufzuklären. */
+function lastCommands(jsonl: string): string[] {
+  const commands: string[] = [];
+  for (const line of jsonl.split("\n")) {
+    try {
+      for (const part of JSON.parse(line).message?.content ?? [])
+        if (part.type === "tool_use" && part.input?.command) commands.push(redact(String(part.input.command)).slice(0, 1500));
+    } catch {}
+  }
+  return commands.slice(-5);
 }
 
 /** Wertet einen beendeten Container aus und räumt ihn weg. `reason` = Grund, warum der Runner ihn beendet hat. */
@@ -556,7 +607,16 @@ async function finish(cfg: Config, c: Container, reason?: string) {
   const workflow = c.workflow ?? cfg.workflow;
   if (workflow === "pocock") problem = [problem, await specProblem(cfg, c.repo, c.issue)].filter(Boolean).join(" ") || null;
   const ended = !problem;
-  const metricStatus = ended ? (status.status === "review" && status.unresolved ? "unresolved" : status.status) : "failed";
+  const state = getState(cfg, c.repo, c.issue);
+  // SIGTERM ohne Ergebnis liegt nicht an der Aufgabe: einmal neu starten, danach entscheidet der Mensch
+  const noResult = !endStates[c.phase].includes(status.status ?? "");
+  let aborted = !reason && c.exitCode === 143 && noResult && (state.lostRetries ?? 0) < 1;
+  if (aborted) {
+    // factory-report setzt das Label zuerst. Steht es schon weiter, überspränge ein Neustart checkBuild bzw. checkAccepted
+    const { labels } = JSON.parse(await gh(["issue", "view", String(c.issue), "-R", c.repo, "--json", "labels"]));
+    aborted = stageOf({ labels }) === { check: "checking", build: "working", accept: "accepting" }[c.phase];
+  }
+  const metricStatus = aborted ? "aborted" : ended ? (status.status === "review" && status.unresolved ? "unresolved" : status.status) : "failed";
 
   log("job:finished", {
     repo: c.repo, issue: c.issue, phase: c.phase, exitCode: c.exitCode, status: metricStatus, problem,
@@ -573,18 +633,25 @@ async function finish(cfg: Config, c: Container, reason?: string) {
       status: metricStatus, problem, reported: status,
       result: typeof result.result === "string" ? redact(result.result.slice(0, 4000)) : null,
       turns: result.num_turns ?? null, costUsd: result.total_cost_usd ?? null, errTail,
+      ...(noResult ? { lastCommands: lastCommands(tail) } : {}),
     }, null, 2));
   } catch (e) { log("runs:error", { error: String(e) }); }
   // Dauerhaft festhalten, auch nach dem Aufräumen: Grundlage für factory-stats
+  const checks = readJobJson(join(dir, "verify.json"))?.results;
   const seconds = Math.max(0, Math.round((Date.parse(c.finishedAt) - Date.parse(c.startedAt)) / 1000));
   appendFileSync(join(cfg.dataDir, "metrics.jsonl"), JSON.stringify({
     t: new Date().toISOString(), repo: c.repo, issue: c.issue, phase: c.phase, mode: c.mode, workflow,
     status: metricStatus, exitCode: c.exitCode, seconds: Number.isFinite(seconds) ? seconds : null,
     turns: result.num_turns ?? null, costUsd: result.total_cost_usd ?? null, model: cfg.model,
+    ...(Array.isArray(checks) ? { checks: checks.map((r: any) => ({ name: r?.name, exit: r?.exit, seconds: r?.seconds })) } : {}),
   }) + "\n");
 
-  if (ended) {
-    setState(cfg, c.repo, c.issue, {});
+  if (aborted) {
+    // Das Label bleibt stehen, der nächste Durchlauf startet dieselbe Phase
+    setState(cfg, c.repo, c.issue, { ...state, lostRetries: 1, relaunch: c.mode as Mode });
+  } else if (ended) {
+    // Nach einer Rückfrage sind die neuen Kommentare noch nicht umgesetzt
+    setState(cfg, c.repo, c.issue, { seen: state.seen, fresh: status.status === "question" ? state.fresh : undefined, auto: state.auto });
   } else {
     let detail = typeof result.result === "string" ? result.result.slice(-1500) : "";
     if (!detail) detail = errTail.slice(-800);
@@ -596,6 +663,8 @@ async function finish(cfg: Config, c: Container, reason?: string) {
       `### ⚠️ Der Lauf wurde ohne gültiges Ergebnis beendet\n\n**Grund:** ${problem}\n\n` +
       (detail ? "Letzte Ausgabe:\n```\n" + detail + "\n```\n\n" : "") +
       `_Schreib einen Kommentar mit einem Hinweis, dann versucht die Factory es erneut._`);
+    // Erst jetzt: Scheitert vorher ein Aufruf, wertet der nächste Durchlauf denselben Container noch einmal aus
+    setState(cfg, c.repo, c.issue, { seen: state.seen, fresh: state.fresh, auto: state.auto });
   }
   await docker(["rm", "-f", c.name]).catch(() => {});
 }
@@ -774,15 +843,49 @@ async function maybeImprove(cfg: Config, freeSlots: number) {
 // ---------- Hauptschleife ----------
 
 /** Ein Lauf ging verloren (z. B. Server-Neustart): einmal automatisch neu starten, danach entscheidet der Mensch. */
-async function lostJob(cfg: Config, repo: string, issue: Issue): Promise<boolean> {
+async function lostJob(cfg: Config, repo: string, issue: Issue, phase: Phase): Promise<boolean> {
   const s = getState(cfg, repo, issue.number);
   if ((s.lostRetries ?? 0) < 1) { setState(cfg, repo, issue.number, { ...s, lostRetries: (s.lostRetries ?? 0) + 1 }); return true; }
   await setStage(repo, issue, "failed");
   await syncBoard(cfg, issue.url, "failed");
-  await comment(repo, issue.number, `failed:${lastFactoryMarker(issue)?.phase ?? "build"}`,
+  await comment(repo, issue.number, `failed:${phase}`,
     `### ⚠️ Der Lauf ist wiederholt verloren gegangen\n\nDie Factory startet ihn nicht noch einmal automatisch, damit keine Endlosschleife entsteht.\n\n_Schreib einen Kommentar, dann versucht sie es erneut._`);
-  setState(cfg, repo, issue.number, {});
+  setState(cfg, repo, issue.number, { seen: s.seen, fresh: s.fresh, auto: s.auto });
   return false;
+}
+
+/**
+ * Was mit einem Issue ohne laufenden Container als Nächstes zu tun ist. `lost` = der Job ist verschwunden.
+ * `auto` = Zählerstand, wenn nur Kommentare aus laufenden Jobs den Bau auslösen.
+ */
+function nextStep(cfg: Config, issue: Issue, s: IssueState): { phase: Phase; mode: Mode; lost?: boolean; auto?: number } | null {
+  const marker = lastFactoryMarker(issue);
+  const answers = humanCommentsSinceFactory(cfg, issue);
+  const answered = answers.length > 0;
+  const unseen = unseenComments(cfg, issue, s);
+  const auto = s.auto ?? 0;
+  // Wünsche, die während eines Laufs kamen. Die Abnahme setzt nichts um, deshalb gehen sie in den Bau.
+  const wishes = !!s.seen && unseen.some((c) => !answers.includes(c));
+  const change = { phase: "build", mode: "change-request" } as const;
+  switch (stageOf(issue)) {
+    case "new": return { phase: "check", mode: "new" };
+    case "checking": return { phase: "check", mode: "retry", lost: !s.relaunch };
+    case "approved": return { phase: "build", mode: "new" };
+    case "working":
+      if (marker?.status === "rework") return { phase: "build", mode: "rework" }; // Rückgabe aus der Abnahme
+      return { phase: "build", mode: s.relaunch === "change-request" ? s.relaunch : "retry", lost: !s.relaunch };
+    case "accepting":
+      return s.seen && unseen.length && auto < MAX_AUTO ? { ...change, auto: auto + 1 } : { phase: "accept", mode: "new", auto };
+    case "question": if (answered && wishes && marker?.phase === "accept") return change;
+      return answered ? { phase: marker?.phase ?? "check", mode: "answer" } : null;
+    case "rejected": return answered ? { phase: "check", mode: "answer" } : null;
+    case "failed": if (answered && wishes && marker?.phase === "accept") return change;
+      return answered ? { phase: marker?.phase ?? "build", mode: "retry" } : null;
+    case "review":
+      if (unseen.some((c) => answers.includes(c))) return change;
+      return wishes && auto < MAX_AUTO ? { ...change, auto: auto + 1 } : null;
+    default: return null;
+  }
 }
 
 async function tickRepo(cfg: Config, repo: string, containers: Container[], slots: { free: number }) {
@@ -834,44 +937,35 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
     await syncBoard(cfg, issue.url, current);
     if (current === "done") continue;
 
-    // Was als Nächstes zu tun ist
-    let phase: Phase | null = null;
-    let mode: Mode = "new";
-    let prUrl: string | undefined;
-    let lost = false;
-    const marker = lastFactoryMarker(issue);
-    const answered = humanCommentsSinceFactory(cfg, issue).length > 0;
-    if (current === "new") phase = "check";
-    else if (current === "checking") { phase = "check"; mode = "retry"; lost = true; }          // Prüf-Job verloren
-    else if (current === "approved") phase = "build";
-    else if (current === "working") {
-      phase = "build";
-      mode = marker?.status === "rework" ? "rework" : "retry";                                  // Rückgabe aus der Abnahme oder Job verloren
-      lost = mode === "retry";
-      if (mode === "rework") prUrl = (await findPr(repo, issue.number, "open"))?.url;
+    // Obergrenze erreicht: einmal Bescheid geben, ab dann löst nur ein neuer Kommentar etwas aus
+    const saved = getState(cfg, repo, issue.number);
+    if (current === "review" && saved.auto === MAX_AUTO && !nextStep(cfg, issue, saved) && unseenComments(cfg, issue, saved).length) {
+      await comment(repo, issue.number, "notice", `### ✋ Kommentare aus laufenden Jobs haben ${MAX_AUTO} Bau-Läufe in Folge ausgelöst\n\nWeitere startet die Factory nicht von selbst. _Ist noch etwas offen, schreib es bitte noch einmal hier._`);
+      setState(cfg, repo, issue.number, { ...saved, auto: MAX_AUTO + 1 });
+      continue;
     }
-    else if (current === "accepting") { phase = "accept"; prUrl = (await findPr(repo, issue.number, "open"))?.url; }
-    else if (answered && current === "question") { phase = (marker?.phase as Phase) ?? "check"; mode = "answer"; }
-    else if (answered && current === "rejected") { phase = "check"; mode = "answer"; }
-    else if (answered && current === "failed") { phase = (marker?.phase as Phase) ?? "build"; mode = "retry"; }
-    else if (answered && current === "review") {
-      prUrl = (await findPr(repo, issue.number, "open"))?.url;
-      if (prUrl) { phase = "build"; mode = "change-request"; }
-    }
-    if (!phase) continue;
     // Ein gemeinsamer Platz-Pool für alle Phasen. Ohne freien Platz bleibt das Issue in seinem Status und kommt beim nächsten Durchlauf dran.
-    if (slots.free <= 0) continue;
-    if (lost && !(await lostJob(cfg, repo, issue))) continue;
-
-    if (phase === "accept") {
-      if (!prUrl) prUrl = (await findPr(repo, issue.number, "open"))?.url;
-      const reworks = reworksSinceApproval(issue);
-      const last = reworks >= cfg.maxReworks;
-      await launch(cfg, repo, issue, "accept", mode, prUrl,
-        `Abnahme-Runde: ${reworks + 1}${last ? " (letzte Runde: keine Rückgabe mehr. Bestanden → accepted, sonst unresolved)" : ""}`);
-    } else {
-      await launch(cfg, repo, issue, phase, mode, prUrl);
+    if (slots.free <= 0 || !nextStep(cfg, issue, saved)) continue;
+    // Die Liste kann Minuten alt sein: mit dem aktuellen Issue entscheiden und starten
+    const now: Issue & { state: string } = JSON.parse(await gh(["issue", "view", String(issue.number), "-R", repo, "--json", "state,number,title,body,url,labels,comments"]));
+    if (now.state !== "OPEN" || !now.labels.some((l) => l.name === cfg.label)) continue;
+    let next = nextStep(cfg, now, saved);
+    if (!next) continue;
+    const prUrl = next.phase === "accept" || ["rework", "change-request"].includes(next.mode) ? (await findPr(repo, issue.number, "open"))?.url : undefined;
+    if (next.mode === "change-request" && !prUrl) {
+      if (stageOf(now) === "review") continue;
+      if (stageOf(now) === "accepting") next = { phase: "accept", mode: "new" };
     }
+    if (next.lost && !(await lostJob(cfg, repo, now, next.phase))) continue;
+
+    let extra: string | undefined;
+    if (next.phase === "accept") {
+      const reworks = reworksSinceApproval(now);
+      extra = `Abnahme-Runde: ${reworks + 1}${reworks >= cfg.maxReworks ? " (letzte Runde: keine Rückgabe mehr. Bestanden → accepted, sonst unresolved)" : ""}`;
+    }
+    // Prüfung, Rückgabe und Wiederholung lassen den Zähler stehen, ein Wunsch im Ruhezustand setzt ihn zurück
+    await launch(cfg, repo, now, next.phase, next.mode, prUrl, extra, next.auto ?? (next.mode === "change-request" && stageOf(now) !== "working" ? 0 : saved.auto));
+    issue.labels = now.labels; // für die Vorschau
     slots.free--;
   }
 
@@ -881,6 +975,7 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
 async function tick(cfg: Config) {
   let containers = await listContainers();
 
+  const open = new Set<string>(); // Auswertung gescheitert: kein neuer Lauf, solange der alte nicht abgeschlossen ist
   // 1. Beendete Container auswerten, zu lange laufende stoppen und als Fehlschlag erfassen
   for (const c of containers) {
     try {
@@ -893,10 +988,11 @@ async function tick(cfg: Config) {
           `Zeitlimit von ${cfg.jobTimeoutMinutes} Minuten überschritten.`);
       }
     } catch (e) {
+      open.add(c.name);
       log("finish:error", { repo: c.repo, issue: c.issue, error: String(e) });
     }
   }
-  containers = (await listContainers()).filter((c) => c.running);
+  containers = (await listContainers()).filter((c) => c.running || open.has(c.name));
   const improving = await improveRunning(cfg);
   const slots = { free: cfg.maxParallel - containers.length - (improving ? 1 : 0) };
 
