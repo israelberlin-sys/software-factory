@@ -406,7 +406,7 @@ let viewed: any = null; // Stand des Issues beim Nachladen, sonst wie in der Lis
     let out = "";
     if (cmd[0] === "gh" && cmd[1] === "issue" && cmd[2] === "view") out = JSON.stringify(viewed ?? (openIssues[0] ? { state: "OPEN", ...openIssues[0] } : issue([])));
     if (cmd[0] === "gh" && cmd[1] === "issue" && cmd[2] === "list") out = JSON.stringify(cmd.includes("open") ? openIssues : []);
-    if (cmd[0] === "gh" && cmd[1] === "pr" && cmd[2] === "list") out = openPr && cmd.includes("open") ? '[{"number":1,"url":"https://x/pull/1","state":"OPEN","mergeable":"' + mergeable + '"}]' : "[]";
+    if (cmd[0] === "gh" && cmd[1] === "pr" && cmd[2] === "list") out = openPr && !mergedPr && cmd.includes("open") ? '[{"number":1,"url":"https://x/pull/1","state":"OPEN","mergeable":"' + mergeable + '"}]' : "[]";
     if (cmd[0] === "gh" && cmd[1] === "api" && String(cmd[2]).includes("/git/ref/heads/")) out = (baseSha && !String(cmd[2]).includes("/heads/factory/") ? baseSha : headSha) + "\n";
     if (cmd[0] === "gh" && cmd[1] === "pr" && cmd[2] === "list" && mergedPr && cmd.includes("merged")) out = '[{"number":1,"url":"https://x/pull/1","state":"MERGED"}]';
     if (cmd[0] === "gh" && cmd[1] === "pr" && cmd[2] === "view") {
