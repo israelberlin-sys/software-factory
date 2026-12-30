@@ -604,17 +604,18 @@ async function baseSetup(repo: string, base: string): Promise<any> {
 /** Alle Namen im Vergleich, bei Umbenennungen auch der alte */
 const namesOf = (diff: any): string[] => diff.files.flatMap((f: any) => [f.filename, f.previous_filename].filter(Boolean));
 
+const SIMPLE = /^([A-Za-z0-9_./^$*+?()|[\]-]|\\[.])+$/, TRICKY = /[(][?]|[*+?][*+]|\[[^\]]*\[/; // versteht jq genauso
 /**
  * Ändert der Branch nur Text? Muster `textOnly` in .factory/setup.json auf dem Standard-Branch, wie in factory-verify.
  * Der Runner rechnet selbst nach: verify.json schreibt der Container. Jeder Zweifel heißt nein.
  */
-function onlyText(setup: any, diff: any): boolean {
+export function onlyText(setup: any, diff: any): boolean {
   const patterns = setup?.textOnly;
-  if (!Array.isArray(patterns) || !patterns.length || !patterns.every((p) => typeof p === "string" && p)) return false;
+  if (!Array.isArray(patterns) || !patterns.length || !patterns.every((p) => typeof p === "string" && SIMPLE.test(p) && !TRICKY.test(p))) return false;
   if (!diff.files.length || diff.files.length >= 300) return false;
   try {
     const res = patterns.map((p) => new RegExp(p));
-    return namesOf(diff).every((f) => res.some((r) => r.test(f)));
+    return namesOf(diff).every((f) => !f.includes("\n") && res.some((r) => r.test(f)));
   } catch { return false; }
 }
 
@@ -1010,8 +1011,11 @@ async function mergeStep(cfg: Config, repo: string, issue: Issue, slots: { free:
   const stop = async (key: string, reason: string, detail?: string) => {
     const id = `${key}:${m.approved}`;
     if (m.told?.includes(id)) return null;
+    // Mergt jetzt der Mensch, muss er wissen, was an Prüfung fehlt oder rot war
+    const gap = m.verified === m.approved || detail ? "" : m.problem ? `⚠️ Die Prüfung vor dem Merge war zuletzt rot:\n\`\`\`\n${m.problem}\n\`\`\`\n\n`
+      : m.light ? "⚠️ `factory-verify` lief bisher nur im Bau. Die Abnahme hat es ausgelassen, weil es vor dem Merge noch einmal laufen sollte.\n\n" : "";
     log("merge:stopped", { repo, issue: n, reason });
-    await comment(repo, n, "notice", `### ✋ Nicht automatisch gemergt\n\n**Grund:** ${reason}\n\n${detail ? "```\n" + detail + "\n```\n\n" : ""}${m.light && m.verified !== m.approved && !m.runs ? "⚠️ `factory-verify` lief auf dem abgenommenen Stand bisher nur im Bau, die Abnahme hat es im Vertrauen auf die Merge-Prüfung ausgelassen.\n\n" : ""}_Der Pull Request wartet auf dich: prüfen und selbst mergen, oder den Änderungswunsch hier ins Issue schreiben._`);
+    await comment(repo, n, "notice", `### ✋ Nicht automatisch gemergt\n\n**Grund:** ${reason}\n\n${detail ? "```\n" + detail + "\n```\n\n" : ""}${gap}_Der Pull Request wartet auf dich: prüfen und selbst mergen, oder den Änderungswunsch hier ins Issue schreiben._`);
     save({ told: [...(m.told ?? []), id] });
     return null;
   };
@@ -1464,7 +1468,7 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
       extra = `${inspect ? "Review" : "Abnahme"}-Runde: ${reworks + 1}${reworks >= cfg.maxReworks ? ` (letzte Runde: keine Rückgabe mehr. Bestanden → ${inspect ? "passed" : "accepted"}, sonst unresolved)` : ""}`;
       if (inspect && inspection.last) extra += `\n- Zuletzt begutachteter Stand: ${inspection.last}. Neu ist, ohne die Änderungen vom Standard-Branch: \`git log -p --remerge-diff ${inspection.last}..HEAD --not "origin/$FACTORY_DEFAULT_BRANCH"\``;
     }
-    if (light) extra += `\n- Prüfkette: \`factory-verify\` entfällt in dieser Abnahme. Es war im Bau auf genau diesem Stand (\`${sha!.slice(0, 7)}\`) grün und läuft vor dem automatischen Merge noch einmal ohne Agent. Schreib das so in den Bericht. Alles andere prüfst du wie immer, auch eine E2E-Suite, die nicht unter \`checks\` steht.`;
+    if (light) extra += `\n- Prüfkette: \`factory-verify\` entfällt in dieser Abnahme. Es war im Bau auf genau diesem Stand (\`${sha!.slice(0, 7)}\`) grün und läuft vor dem automatischen Merge noch einmal ohne Agent. Schreib das so in den Bericht. Alles andere prüfst du wie immer, auch eine E2E-Suite, die nicht unter \`checks\` steht (außer der Branch ändert nur Text, siehe \`factory-verify --text-only\`).`;
     const known = conflict && readConflict(cfg, repo, issue.number);
     if (conflict && known && !(known.open && known.tried === conflict.base)) {
       await comment(repo, issue.number, "notice", `### 🔀 Der Pull Request kollidiert mit dem Standard-Branch\n\nDie Factory arbeitet ihn jetzt ein und löst den Konflikt. Danach wird der neue Stand wieder geprüft. Bitte warte mit Review und Merge, bis das Issue wieder in „Review“ steht.`);

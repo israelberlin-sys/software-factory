@@ -124,9 +124,9 @@ test("Caddy: mit Domain HTTPS, ohne Domain nur HTTP", () => {
 // ---------- factory-verify ----------
 
 const VERIFY = join(import.meta.dirname, "..", "image", "bin", "factory-verify");
-type VerifyOpts = { change?: (repo: string) => void; arg?: string; gitleaks?: string | null; branchFile?: string; hiddenFile?: string; realGitleaks?: string[] };
+type VerifyOpts = { tag?: boolean; change?: (repo: string) => void; arg?: string; gitleaks?: string | null; branchFile?: string; hiddenFile?: string; realGitleaks?: string[] };
 // Stub statt gitleaks, damit die Tests ohne Installation laufen; null = Werkzeug fehlt
-function verifyRepo(setup: string | null, { gitleaks = "exit 0", branchFile, hiddenFile, realGitleaks, change, arg }: VerifyOpts = {}) {
+function verifyRepo(setup: string | null, { gitleaks = "exit 0", branchFile, hiddenFile, realGitleaks, change, arg, tag }: VerifyOpts = {}) {
   const work = tmp();
   const repo = join(work, "repo");
   mkdirSync(join(repo, ".factory"), { recursive: true });
@@ -137,6 +137,7 @@ function verifyRepo(setup: string | null, { gitleaks = "exit 0", branchFile, hid
   commit();
   git("update-ref", "refs/remotes/origin/main", "HEAD");
   if (change) { change(repo); git("add", "-A"); commit(); }
+  if (tag) { schreib("b.md")(repo); git("tag", "origin/main"); git("add", "-A"); commit(); }
   if (branchFile) { writeFileSync(join(repo, branchFile), "x\n"); git("add", "-A"); commit(); }
   if (hiddenFile) {
     writeFileSync(join(repo, ".git", "info", "exclude"), hiddenFile + "\n");
@@ -249,6 +250,7 @@ test("factory-verify: im Zweifel läuft alles", () => {
     ["leeres Muster", mit([""]), schreib("a.md")],
     ["kein Text als Muster", mit("md"), schreib("a.md")],
     ["kaputtes Muster", mit(["("]), schreib("a.md")],
+    ["zu viele Dateien", TEXT, (d) => schreib(...Array.from({ length: 300 }, (_, i) => `${i}.md`))(d)],
   ];
   for (const [name, setup, change] of cases) {
     const r = verifyRepo(setup, { change });
@@ -256,6 +258,35 @@ test("factory-verify: im Zweifel läuft alles", () => {
     assert.equal(r.verify.skipped, undefined, name);
     assert.equal(r.verify.results.at(-1).exit, 3, name);
   }
+});
+
+test("factory-verify: Skript und Runner urteilen über Muster und Namen gleich", () => {
+  const namen = ["README.md", "docs/a.md", "docs/Größe b.md", "docs/a.ts", "a.md.ts", "a.md\nb.ts", "b.ts\na.md"];
+  const listen: [string[], number][] = [ // Muster und wie viele der Namen passen
+    [["\\.md$"], 3], [["^docs/.*\\.md$"], 2], [["^[^/]+\\.md$"], 1], [["^(README|docs/a)\\.md$"], 2], [["^docs/", "^README"], 4], [["^docs/[a-z]+?[.]md$"], 1],
+    [["^docs/\\w+\\.md$"], 0], [["(?i)\\.MD$"], 0], [["\\.md$", "\\bdocs"], 0], [["a*+"], 0], [["[a[b]]"], 0], [["ö"], 0], [["a{1}"], 0], [["\\\\.md"], 0], [["("], 0],
+  ];
+  const work = tmp(), bin = join(work, "bin"); mkdirSync(bin); mkdirSync(join(work, "repo", ".factory"), { recursive: true });
+  writeFileSync(join(work, "repo/.factory/setup.json"), CHECKS);
+  // git liefert hier nur die vorbereiteten Antworten: alle Fälle in Sekunden statt Minuten
+  writeFileSync(join(bin, "git"), `#!/bin/bash\ncase "$1" in show) cat "${work}/setup";; diff) cat "${work}/diff";; esac\n`, { mode: 0o755 });
+  for (const [textOnly, treffer] of listen) {
+    writeFileSync(join(work, "setup"), JSON.stringify({ textOnly }));
+    let ja = 0;
+    for (const n of namen) {
+      writeFileSync(join(work, "diff"), `:000000 100644 0000000 1111111 A\0${n}\0`);
+      const skript = spawnSync("bash", [VERIFY, "--text-only"], { env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, FACTORY_WORK: work, FACTORY_DEFAULT_BRANCH: "main" } }).status === 0;
+      assert.equal(skript, onlyText({ textOnly }, { files: [{ filename: n }] }), `${textOnly} · ${n}`);
+      if (skript) ja++;
+    }
+    assert.equal(ja, treffer, String(textOnly));
+  }
+});
+
+test("factory-verify: ein Tag namens origin/main verschiebt den Vergleich nicht", () => {
+  const r = verifyRepo(TEXT, { change: (d) => { schreib("a.ts")(d); }, tag: true });
+  assert.equal(r.verify.skipped, undefined);
+  assert.ok(r.args.includes("refs/remotes/origin/main..HEAD"));
 });
 
 const hasGitleaks = spawnSync("gitleaks", ["version"]).status === 0;
@@ -410,7 +441,7 @@ test("factory-checkout verkraftet add -N, verwaiste Sperren und sichert aufgelö
 
 // ---------- Auswertung eines beendeten Laufs (GitHub und Docker simuliert) ----------
 
-import { columnOptions, finish, setContainerUid, tick } from "./main.ts";
+import { columnOptions, finish, onlyText, setContainerUid, tick } from "./main.ts";
 
 type Call = { cmd: string[]; stdin: string };
 const calls: Call[] = [];
@@ -1484,7 +1515,31 @@ test("Abnahme ohne Prüfkette: mergt am Ende doch der Mensch, sagt es ihm der Hi
   await finishRun("accept", { "status.json": '{"status":"review"}', "claude.jsonl": result() }, 0, undefined, undefined, "B", c, "new", headSha, true);
   assert.deepEqual(mergeStand(c), { approved: headSha, light: true });
   prInfo = { isDraft: true };
-  assert.match((await runde(c)).comment, /lief auf dem abgenommenen Stand bisher nur im Bau/);
+  assert.match((await runde(c)).comment, /lief bisher nur im Bau/);
+  // Rot, und vor der Wiederholung hält ein anderer Grund an: Der Mensch erfährt beides
+  prInfo = {};
+  const d = await abgenommen();
+  await runde(d);
+  await geprueft(d, false);
+  prInfo = { isDraft: true };
+  assert.match((await runde(d)).comment, /Entwurf[\s\S]*zuletzt rot[\s\S]*Test kaputt/);
+}));
+
+test("Auto-Merge: Einarbeiten behält den Hinweis auf die kurze Abnahme, verschwindet textOnly, wird neu geprüft", () => autoTest(async () => {
+  const c = await abgenommen();
+  writeFileSync(join(c.dataDir, "state", "a__b__7.merge.json"), JSON.stringify({ approved: headSha, light: true }));
+  behindBy = 1; parents = [headSha, "main111"];
+  await runde(c);
+  assert.deepEqual(mergeStand(c), { approved: "neu1111", light: true });
+  textOnly = ["\\.md$"]; changed = [{ filename: "README.md" }];
+  await runde(c);
+  assert.equal(mergeStand(c).text, true);
+  textOnly = undefined; // danach auf dem Standard-Branch entfernt: Der bewegt sich dabei und muss erst eingearbeitet werden
+  behindBy = 1; parents = ["neu1111", "main222"]; baseSha = "main222";
+  await geprueft(c, true, "neu1111", undefined, { results: [{ name: "secrets", exit: 0 }], skipped: ["test"] });
+  await runde(c);
+  assert.equal(gemergt(), undefined);
+  assert.equal(mergeStand(c).verified, undefined);
 }));
 
 test("Auto-Merge: rot wird einmal wiederholt, dann entscheidet der Mensch, ohne Zugangsdaten im Kommentar", () => autoTest(async () => {

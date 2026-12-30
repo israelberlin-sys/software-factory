@@ -32,13 +32,15 @@ fi
 
 # Nur Text geändert? Jeder Zweifel (keine Muster, kein Vergleichsstand, leerer Diff, Fehler) heißt nein.
 # --no-renames: Eine Umbenennung von code.ts nach x.md zählt mit beiden Namen. Nur normale Dateien, keine Links.
+# Muster und Grenzen wie in onlyText() im Runner. Erlaubt ist nur, was jq und JavaScript gleich verstehen, sonst lehnt
+# der Runner jeden Bau ab. Ab 300 Dateien kennt GitHub nicht alle, Zeilenumbrüche im Namen verwirren ^ und $.
 text_only() {
-  local base="origin/${FACTORY_DEFAULT_BRANCH:-}" patterns
+  local base="refs/remotes/origin/${FACTORY_DEFAULT_BRANCH:-}" patterns
   [ -n "${FACTORY_DEFAULT_BRANCH:-}" ] || return 1
-  patterns=$(git show "$base:.factory/setup.json" 2>/dev/null | jq -ec '.textOnly | select(type == "array" and length > 0 and all(.[]; type == "string" and length > 0))' 2>/dev/null) || return 1
+  patterns=$(git show "$base:.factory/setup.json" 2>/dev/null | jq -ec '.textOnly | select(type == "array" and length > 0 and all(.[]; type == "string" and test("^([A-Za-z0-9_./^$*+?()|\\[\\]-]|\\\\[.])+$") and (test("[(][?]|[*+?][*+]|\\[[^\\]]*\\[") | not)))' 2>/dev/null) || return 1
   git diff --no-renames --raw -z "$base...HEAD" 2>/dev/null | jq -eRs --argjson patterns "$patterns" '
     split("\u0000")[:-1] as $t | [range(0; $t | length; 2) | {mode: $t[.], path: $t[. + 1]}]
-    | length > 0 and all(.[]; (.mode | test("^:(000000|100644|100755) (000000|100644) ")) and (.path as $p | any($patterns[]; . as $re | $p | test($re))))' >/dev/null 2>&1
+    | length > 0 and length < 300 and all(.[]; (.path | contains("\n") | not) and (.mode | test("^:(000000|100644|100755) (000000|100644) ")) and (.path as $p | any($patterns[]; . as $re | $p | test($re))))' >/dev/null 2>&1
 }
 TEXT_ONLY=""; if text_only; then TEXT_ONLY=1; fi
 if [ -n "$QUERY" ]; then
@@ -63,7 +65,7 @@ record() { # Name, Befehl, Exit-Code, Ausgabe
 # Branches, damit Altfunde auf dem Standard-Branch keinen Bau blockieren; ohne Basis die ganze Historie.
 # Die Ausgabe landet in verify.json, deshalb immer --redact.
 scan_secrets() {
-  local base="origin/${FACTORY_DEFAULT_BRANCH:-}" range="HEAD" changed report err code file
+  local base="refs/remotes/origin/${FACTORY_DEFAULT_BRANCH:-}" range="HEAD" changed report err code file
   # Eine Ausnahmedatei, die nur im Arbeitsordner liegt (ignoriert), läse gitleaks trotzdem
   for file in .gitleaks.toml .gitleaksignore; do
     if [ -e "$file" ] && ! git cat-file -e "HEAD:$file" 2>/dev/null; then
