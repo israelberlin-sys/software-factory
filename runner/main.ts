@@ -788,20 +788,36 @@ async function finish(cfg: Config, c: Container, reason?: string) {
 
 type MergeProof = {
   approved: string; verified?: string;
-  /** Einarbeitung, die gerade läuft: Nur ein Merge mit genau diesen Eltern übernimmt die Freigabe */
-  intent?: { head: string; base: string };
-  /** Gestartete Prüfläufe auf `approved` und das letzte Ergebnis */
+  /** Prüfläufe auf `approved` und der Grund des letzten roten */
   runs?: number; problem?: string;
-  /** Seit wann auf die CI gewartet wird, gescheiterte Aufrufe, schon gemeldete Gründe */
-  since?: number; errors?: number; told?: string[];
+  /** Seit wann auf die CI gewartet wird */
+  since?: number;
+  /** Gescheiterte Aufrufe in Folge. `count` ohne vorübergehende Störungen */
+  fault?: { since: number; count: number };
+  /** Endgültig angehalten: Der Mensch entscheidet, auch wenn sich der Standard-Branch weiter bewegt */
+  halt?: { key: string; reason: string; detail?: string };
+  /** Schon gemeldete Gründe */
+  told?: string[];
+  /** Der Merge ist angestoßen, auf diesem Stand des Standard-Branches. Der Abschluss-Kommentar steht noch aus */
+  merging?: string;
 };
-const MAX_MERGE_RUNS = 2, MAX_MERGE_ERRORS = 3, CI_WAIT_HOURS = 2;
+const MAX_MERGE_RUNS = 2, MAX_MERGE_FAULTS = 3, MERGE_WAIT_MS = 2 * 3600_000;
+/** Vorübergehend: Störung oder Ratenlimit bei GitHub, Netz. Alles andere wird nach drei Versuchen gemeldet. */
+const TRANSIENT = /HTTP 5\d\d|HTTP 429|rate limit|Zeitlimit|timed? ?out|connection|network|resolve host|\bEOF\b/i;
 /** Diese Dateien steuern Factory, CI und Agenten oder sind der Vertrag: Änderungen daran mergt immer der Mensch. */
 const MANUAL_PATHS = ["^\\.factory/", "^\\.github/", "(^|/)\\.claude/", "(^|/)CLAUDE\\.md$", "(^|/)AGENTS\\.md$", "^\\.gitleaks", "^docs/stack\\.md$", "^features/[^/]+/spec\\.md$"];
 const mergeFile = (cfg: Config, repo: string, n: number) => join(cfg.dataDir, "state", `${repo.replace("/", "__")}__${n}.merge.json`);
 const mergeDir = (cfg: Config, repo: string, n: number) => join(cfg.dataDir, "merge", `${repo.replace("/", "__")}__${n}`);
 const autoMergeOn = (cfg: Config, repo: string, issue?: { labels: { name: string }[] }) =>
   !!cfg.inspectModel && cfg.autoMerge?.[repo]?.on === true && !issue?.labels.some((l) => l.name === "manuell");
+/** Fehler in der Einstellung eines Repos. Ein stiller Fehler hier hieße: ungeprüft oder nie mergen. */
+function ruleProblem(rule: NonNullable<Config["autoMerge"]>[string]): string | null {
+  const texts = (x: unknown) => Array.isArray(x) && x.every((v) => typeof v === "string" && v);
+  for (const [name, x] of [["manual", rule.manual], ["checks", rule.checks], ["ci.ignore", rule.ci?.ignore]] as const) if (x !== undefined && !texts(x)) return `\`${name}\` ist keine Liste von Texten`;
+  if (rule.ci !== undefined && !(texts(rule.ci?.required) && rule.ci.required.length)) return "`ci.required` nennt keine Pflicht-Jobs";
+  for (const x of [...(rule.manual ?? []), ...(rule.ci?.ignore ?? [])]) try { new RegExp(x); } catch { return `ungültiger Ausdruck \`${x}\``; }
+  return null;
+}
 function readMerge(cfg: Config, repo: string, n: number): MergeProof | null {
   try { return JSON.parse(readFileSync(mergeFile(cfg, repo, n), "utf8")); } catch { return null; }
 }
@@ -846,7 +862,7 @@ async function finishMergeCheck(cfg: Config, c: Container, reason?: string) {
   let problem = reason ?? null;
   const red = results.filter((r) => r?.exit !== 0);
   if (!problem && red.length) problem = red.map((r) => `Check „${r?.name}“ ist rot:\n${String(r?.tail ?? "").slice(-800)}`).join("\n\n");
-  if (!problem && (c.exitCode !== 0 || verify?.ok !== true || !results.length)) problem = `Die Prüfung lieferte kein grünes Ergebnis (Exit-Code ${c.exitCode}).\n${(readJobFile(join(dir, "setup.log"), 800) ?? "").trim()}`;
+  if (!problem && (c.exitCode !== 0 || verify?.ok !== true || !results.length)) problem = `Die Prüfung lieferte kein grünes Ergebnis (Exit-Code ${c.exitCode}).\n${(readJobFile(join(dir, "setup.log"), 800) ?? "").trim()}\n${(await docker(["logs", "--tail", "10", c.name]).catch(() => "")).trim().slice(-800)}`;
   if (!problem && verify.sha !== c.sha) problem = "Geprüft wurde ein anderer Commit.";
   if (!problem && missing.length) problem = `Pflicht-Checks fehlen: ${missing.join(", ")}`;
   if (problem) problem = redact(problem).replace(/`{3}/g, "~~~").trim();
@@ -862,76 +878,86 @@ async function finishMergeCheck(cfg: Config, c: Container, reason?: string) {
 /** CI auf genau diesem Commit: null = grün, `wait` = noch offen, `stop` = entscheidet der Mensch. */
 async function ciProblem(repo: string, head: string, files: string[], ci: { required: string[]; ignore?: string[] }): Promise<{ wait?: string; stop?: string } | null> {
   const { check_runs } = JSON.parse(await gh(["api", `repos/${repo}/commits/${head}/check-runs?per_page=100`]));
-  const latest = new Map<string, any>();
-  for (const r of check_runs) {
-    const old = latest.get(r.name);
-    if (!old || String(r.started_at ?? "") > String(old.started_at ?? "")) latest.set(r.name, r);
-  }
-  const runs = ci.required.map((name) => ({ name, run: latest.get(name) }));
-  const red = runs.filter(({ run }) => run?.status === "completed" && run.conclusion !== "success");
+  // Gleichnamige Läufe (zwei Workflows oder Ereignisse) müssen alle grün sein. Wiederholungen filtert GitHub (filter=latest).
+  const runs = ci.required.map((name) => ({ name, all: (check_runs as any[]).filter((r) => r.name === name) }));
+  const red = runs.filter(({ all }) => all.some((r) => r.status === "completed" && r.conclusion !== "success"));
   if (red.length) return { stop: `Die CI ist nicht grün: ${red.map((r) => r.name).join(", ")}` };
-  const open = runs.filter(({ run }) => run?.status !== "completed");
+  const open = runs.filter(({ all }) => !all.length || all.some((r) => r.status !== "completed"));
   if (!open.length) return null;
   // Die CI startet nicht, wenn nur ausgenommene Dateien geändert sind. Das zählt nur, wenn es für alle Dateien gilt.
   const ignore = (ci.ignore ?? []).map((p) => new RegExp(p));
-  if (runs.every(({ run }) => !run) && files.length && files.every((f) => ignore.some((p) => p.test(f)))) return null;
+  if (runs.every(({ all }) => !all.length) && files.length && files.every((f) => ignore.some((p) => p.test(f)))) return null;
   return { wait: open.map((r) => r.name).join(", ") };
 }
 
-/**
- * Ein Schritt in Richtung Merge für ein Issue im Review: Bedingungen prüfen, Standard-Branch einarbeiten, prüfen lassen oder mergen.
- * `lane.busy` = in diesem Repo ist schon ein Merge unterwegs, die anderen warten.
- */
+/** Automatischer Merge für ein Issue im Review. `lane.busy` = in diesem Repo ist schon ein Merge unterwegs, die anderen warten. */
 async function autoMerge(cfg: Config, repo: string, issue: Issue, slots: { free: number }, lane: { busy: boolean }) {
   const n = issue.number;
-  if (lane.busy || stageOf(issue) !== "review" || !autoMergeOn(cfg, repo, issue)) return;
-  let m = readMerge(cfg, repo, n);
-  if (!m) return; // kein Nachweis: Altbestand, ungelöst oder beim Bau noch ausgeschaltet
-  const rule = cfg.autoMerge![repo];
-  const now: Issue & { state: string } = JSON.parse(await gh(["issue", "view", String(n), "-R", repo, "--json", "state,number,title,body,url,labels,comments"]));
-  const saved = getState(cfg, repo, n);
-  if (now.state !== "OPEN" || !now.labels.some((l) => l.name === cfg.label) || stageOf(now) !== "review" || !autoMergeOn(cfg, repo, now)) return;
-  if (nextStep(cfg, now, saved) || unseenComments(cfg, now, saved).length) return;
+  // Ohne Nachweis (Altbestand, ungelöst, beim Abnehmen noch ausgeschaltet) mergt der Mensch
+  if (lane.busy || stageOf(issue) !== "review" || !autoMergeOn(cfg, repo, issue) || !readMerge(cfg, repo, n)) return;
+  try {
+    await mergeStep(cfg, repo, issue, slots, lane);
+    const m = readMerge(cfg, repo, n);
+    if (m?.fault) writeMerge(cfg, repo, n, { ...m, fault: undefined });
+  } catch (e) {
+    lane.busy = false; // ein gestörter Pull Request hält die anderen nicht auf
+    const text = redact(String(e)).slice(0, 400), transient = TRANSIENT.test(text);
+    log("merge:error", { repo, issue: n, error: text });
+    const m = readMerge(cfg, repo, n);
+    if (!m || m.halt) return;
+    const fault = { since: m.fault?.since ?? Date.now(), count: (m.fault?.count ?? 0) + (transient ? 0 : 1) };
+    const over = transient ? Date.now() - fault.since > MERGE_WAIT_MS : fault.count >= MAX_MERGE_FAULTS;
+    // Gemeldet wird im nächsten Durchlauf
+    writeMerge(cfg, repo, n, { ...m, fault, ...(over ? { halt: { key: "fault", reason: `Ein Schritt ist wiederholt gescheitert: ${text}` } } : {}) });
+  }
+}
 
-  const save = (change: Partial<MergeProof>) => writeMerge(cfg, repo, n, m = { ...m!, ...change });
+/** Ein Schritt in Richtung Merge: Bedingungen prüfen, Standard-Branch einarbeiten, prüfen lassen oder mergen. Wirft bei Störungen. */
+async function mergeStep(cfg: Config, repo: string, issue: Issue, slots: { free: number }, lane: { busy: boolean }) {
+  const n = issue.number, rule = cfg.autoMerge![repo];
+  let m = readMerge(cfg, repo, n)!;
+  const save = (change: Partial<MergeProof>) => writeMerge(cfg, repo, n, m = { ...m, ...change });
   /** Der Mensch entscheidet: einmal je Grund und Stand Bescheid geben */
   const stop = async (key: string, reason: string, detail?: string) => {
-    const id = `${key}:${m!.approved}`;
-    if (m!.told?.includes(id)) return;
+    const id = `${key}:${m.approved}`;
+    if (m.told?.includes(id)) return null;
     log("merge:stopped", { repo, issue: n, reason });
     await comment(repo, n, "notice", `### ✋ Nicht automatisch gemergt\n\n**Grund:** ${reason}\n\n${detail ? "```\n" + detail + "\n```\n\n" : ""}_Der Pull Request wartet auf dich: prüfen und selbst mergen, oder den Änderungswunsch hier ins Issue schreiben._`);
-    save({ told: [...(m!.told ?? []), id] });
+    save({ told: [...(m.told ?? []), id] });
+    return null;
   };
-  /** Ein Aufruf ist gescheitert: ein paar Mal wiederholen, dann entscheidet der Mensch */
-  const failed = async (what: string, e: unknown) => {
-    log("merge:error", { repo, issue: n, what, error: redact(String(e)) });
-    if (!/HTTP 4\d\d/.test(String(e))) return; // Störung bei GitHub: weiter versuchen
-    save({ errors: (m!.errors ?? 0) + 1 });
-    if (m!.errors! >= MAX_MERGE_ERRORS) await stop("error", `${what} ist mehrmals gescheitert: ${redact(String(e)).slice(0, 300)}`);
+  /** Wie `stop`, aber endgültig für diesen Stand. Erst festhalten: Scheitert der Kommentar, holt ihn der nächste Durchlauf nach */
+  const halt = (key: string, reason: string, detail?: string) => { save({ halt: { key, reason, detail } }); return stop(key, reason, detail); };
+
+  /** Will der Mensch noch etwas, und ist der Pull Request noch der abgenommene? null = nicht weitermachen */
+  const ready = async (): Promise<{ now: Issue; pr: any; branch: string } | null> => {
+    const now: Issue & { state: string } = JSON.parse(await gh(["issue", "view", String(n), "-R", repo, "--json", "state,number,title,body,url,labels,comments"]));
+    const saved = getState(cfg, repo, n);
+    if (now.state !== "OPEN" || !now.labels.some((l) => l.name === cfg.label) || stageOf(now) !== "review" || !autoMergeOn(cfg, repo, now)) return null;
+    if (nextStep(cfg, now, saved) || unseenComments(cfg, now, saved).length) return null;
+    if (m.halt) return stop(m.halt.key, m.halt.reason, m.halt.detail);
+    const wrong = ruleProblem(rule);
+    if (wrong) return stop(`config-${hash(wrong).slice(0, 8)}`, `Die Einstellung \`autoMerge\` für dieses Repo ist falsch: ${wrong}`);
+    const pin = readPin(cfg, repo, n);
+    if (pin === "unlesbar" || (pin?.workflow === "pocock" && pin.body !== hash(now.body ?? ""))) return stop("spec", "Der Text des Spec-Issues wurde nach der Abnahme geändert.");
+    const found = await findPr(repo, n, "open");
+    if (!found) return null;
+    const pr = JSON.parse(await gh(["pr", "view", String(found.number), "-R", repo, "--json", "number,url,mergeable,isDraft,isCrossRepository,baseRefName,headRefOid,comments,reviews"]));
+    const branch: string = JSON.parse(await gh(["api", `repos/${repo}`])).default_branch;
+    if (pr.isDraft || pr.isCrossRepository || pr.baseRefName !== branch) return stop("pr", "Der Pull Request ist ein Entwurf, kommt aus einem anderen Repo oder zielt nicht auf den Standard-Branch.");
+    const said = (pr.comments as Comment[]).some((c) => !c.body.includes(MARK) && isTrusted(cfg, loginOf(c)));
+    const reviewed = (pr.reviews as (Comment & { state: string })[]).some((r) => r.state === "CHANGES_REQUESTED" || (!["APPROVED", "DISMISSED"].includes(r.state) && isTrusted(cfg, loginOf(r))));
+    if (said || reviewed) return stop("pr-comment", "Am Pull Request steht ein Kommentar oder ein Review von dir. Die Factory liest nur das Issue.");
+    const ref = await branchHead(repo, n);
+    if ("problem" in ref) throw new Error(ref.problem);
+    // Auch ein Merge des Standard-Branches von Hand zählt als neuer Stand: Sein Inhalt ist nicht begutachtet
+    if (ref.head !== m.approved) return stop(`head-${ref.head}`, `Der Branch steht auf \`${ref.head.slice(0, 7)}\`, begutachtet und abgenommen ist \`${m.approved.slice(0, 7)}\`.`);
+    return pr.headRefOid === ref.head ? { now, pr, branch } : null; // sonst zieht GitHub den Pull Request noch nach
   };
 
-  const pin = readPin(cfg, repo, n);
-  if (pin === "unlesbar" || (pin?.workflow === "pocock" && pin.body !== hash(now.body ?? ""))) return stop("spec", "Der Text des Spec-Issues wurde nach der Abnahme geändert.");
-  const found = await findPr(repo, n, "open");
-  if (!found) return;
-  const pr = JSON.parse(await gh(["pr", "view", String(found.number), "-R", repo, "--json", "number,url,mergeable,isDraft,isCrossRepository,baseRefName,headRefOid,comments,reviews"]));
-  const branch: string = JSON.parse(await gh(["api", `repos/${repo}`])).default_branch;
-  if (pr.isDraft || pr.isCrossRepository || pr.baseRefName !== branch) return stop("pr", "Der Pull Request ist ein Entwurf, kommt aus einem anderen Repo oder zielt nicht auf den Standard-Branch.");
-  const said = (pr.comments as Comment[]).some((c) => !c.body.includes(MARK) && isTrusted(cfg, loginOf(c)));
-  const reviewed = (pr.reviews as (Comment & { state: string })[]).some((r) => r.state === "CHANGES_REQUESTED" || (!["APPROVED", "DISMISSED"].includes(r.state) && isTrusted(cfg, loginOf(r))));
-  if (said || reviewed) return stop("pr-comment", "Am Pull Request steht ein Kommentar oder ein Review von dir. Die Factory liest nur das Issue.");
-
-  const ref = await branchHead(repo, n);
-  if ("problem" in ref) { log("merge:no-head", { repo, issue: n, problem: ref.problem }); return; }
-  const head = ref.head;
-  if (head !== m.approved && m.intent && m.intent.head === m.approved) {
-    // Absturz zwischen Einarbeiten und Speichern: gilt nur für genau den beabsichtigten Merge
-    const { parents } = JSON.parse(await gh(["api", `repos/${repo}/commits/${head}`]));
-    if (parents.length === 2 && parents[0].sha === m.intent.head && parents[1].sha === m.intent.base) save(moved(m, head));
-  }
-  if (head !== m.approved) return stop("head", `Der Branch steht auf \`${head.slice(0, 7)}\`, begutachtet und abgenommen ist \`${m.approved.slice(0, 7)}\`.`);
-  if (pr.headRefOid !== head) return; // GitHub zieht den Pull Request noch nach
-
+  const start = await ready();
+  if (!start) return;
+  const { pr, branch } = start, head = m.approved;
   const base = await baseHead(repo, branch);
   const diff = JSON.parse(await gh(["api", `repos/${repo}/compare/${base}...${head}`]));
   if (diff.files.length >= 300) return stop("files", "Der Pull Request ändert zu viele Dateien, um sie vollständig zu prüfen.");
@@ -940,7 +966,8 @@ async function autoMerge(cfg: Config, repo: string, issue: Issue, slots: { free:
   const hits = files.filter((f) => manual.some((p) => p.test(f)));
   if (hits.length) return stop("paths", `Diese Dateien mergst immer du: ${hits.slice(0, 20).join(", ")}`);
   const blocked = await protectedProblem(repo, head);
-  if (blocked) return blocked.includes("ließen sich nicht prüfen") ? log("merge:wait", { repo, issue: n, reason: blocked }) : stop("protected", blocked);
+  if (blocked?.includes("ließen sich nicht prüfen")) throw new Error(blocked);
+  if (blocked) return stop("protected", blocked);
   const setup = JSON.parse(Buffer.from(JSON.parse(await gh(["api", `repos/${repo}/contents/.factory/setup.json?ref=${base}`])).content, "base64").toString("utf8"));
   const missing = (rule.checks ?? []).filter((name) => !setup.checks?.[name]);
   if (missing.length) return stop("checks", `In \`.factory/setup.json\` fehlen Pflicht-Checks für den automatischen Merge: ${missing.join(", ")}`);
@@ -953,64 +980,64 @@ async function autoMerge(cfg: Config, repo: string, issue: Issue, slots: { free:
     return; // sonst übernimmt der Konflikt-Lauf
   }
   if (pr.mergeable !== "MERGEABLE") return; // GitHub rechnet noch
-  if ((m.errors ?? 0) >= MAX_MERGE_ERRORS) return;
+  if (m.verified !== head && (m.runs ?? 0) >= MAX_MERGE_RUNS) return halt("red", "Die letzte Prüfung vor dem Merge ist zweimal gescheitert.", m.problem);
 
   // Ab hier gehört die Spur diesem Issue
+  lane.busy = true;
   if (diff.behind_by !== 0) {
-    lane.busy = true;
-    save({ intent: { head, base } });
-    try {
-      const out = await gh(["api", "-X", "POST", `repos/${repo}/merges`, "-f", `base=factory/${n}`, "-f", `head=${base}`, "-f", `commit_message=Merge ${branch} in factory/${n}`]);
-      if (!out.trim()) return; // schon enthalten
-      const { sha, parents } = JSON.parse(out);
-      if (parents.length === 2 && parents[0].sha === head && parents[1].sha === base) save(moved(m, sha));
-      log("merge:base-merged", { repo, issue: n, base, sha });
-    } catch (e) { await failed("Den Standard-Branch einzuarbeiten", e); if ((m.errors ?? 0) >= MAX_MERGE_ERRORS) lane.busy = false; }
+    const out = await gh(["api", "-X", "POST", `repos/${repo}/merges`, "-f", `base=factory/${n}`, "-f", `head=${base}`, "-f", `commit_message=Merge ${branch} in factory/${n}`]);
+    if (!out.trim()) return; // schon enthalten
+    const { sha, parents } = JSON.parse(out);
+    // Nur dieser Antwort glaubt der Runner. Geht sie verloren, passt der Branch nicht mehr zur Freigabe und der Mensch entscheidet
+    if (parents.length === 2 && parents[0].sha === head && parents[1].sha === base) writeMerge(cfg, repo, n, { approved: sha, told: m.told, ...(m.problem ? { runs: m.runs, problem: m.problem } : {}) });
+    log("merge:base-merged", { repo, issue: n, base, sha });
     return;
   }
   if (m.verified !== head) {
-    if ((m.runs ?? 0) >= MAX_MERGE_RUNS) return stop("red", "Die letzte Prüfung vor dem Merge ist zweimal gescheitert.", m.problem);
-    lane.busy = true;
     if (slots.free <= 0) return;
-    save({ runs: (m.runs ?? 0) + 1 }); // vor dem Start: Ein verlorener Lauf zählt mit
     await launchMergeCheck(cfg, repo, n, head, branch);
     slots.free--;
+    save({ runs: (m.runs ?? 0) + 1 });
     return;
   }
   if (rule.ci) {
     const ci = await ciProblem(repo, head, files, rule.ci);
-    if (ci?.stop) return stop("ci", ci.stop);
+    if (ci?.stop) { lane.busy = false; await halt("ci", ci.stop); return; }
     if (ci?.wait) {
       if (!m.since) save({ since: Date.now() });
-      if (Date.now() - m.since! > CI_WAIT_HOURS * 3600_000) return stop("ci-wait", `Die CI ist nach ${CI_WAIT_HOURS} Stunden nicht fertig oder nie gestartet: ${ci.wait}`);
-      lane.busy = true;
+      if (Date.now() - m.since! <= MERGE_WAIT_MS) return;
+      lane.busy = false;
+      await halt("ci-wait", `Die CI ist nach zwei Stunden nicht fertig oder nie gestartet: ${ci.wait}`);
       return;
     }
   }
-  lane.busy = true;
-  if (await baseHead(repo, branch) !== base) return; // gerade bewegt: nächster Durchlauf arbeitet ihn ein
-  let merged: { sha: string };
-  try { merged = JSON.parse(await gh(["api", "-X", "PUT", `repos/${repo}/pulls/${pr.number}/merge`, "-f", `sha=${head}`, "-f", "merge_method=merge"])); }
-  catch (e) { await failed("Der Merge", e); if ((m.errors ?? 0) >= MAX_MERGE_ERRORS) lane.busy = false; return; }
-  log("merge:merged", { repo, issue: n, pr: pr.number, head, sha: merged.sha });
-  mergeMetric(cfg, repo, n, "merged");
-  // Zwischen der letzten Abfrage und dem Merge kann der Standard-Branch gewandert sein. GitHub kennt dafür keine Bedingung.
-  const first = await gh(["api", `repos/${repo}/commits/${merged.sha}`]).then((o) => JSON.parse(o).parents[0]?.sha, () => undefined);
-  await markDone(cfg, repo, now);
-  issue.labels = now.labels;
-  await comment(repo, n, "merged", `### 🚀 Automatisch gemergt: ${pr.url}\n\nCode-Review und Abnahme bestanden, Checks grün auf \`${head.slice(0, 7)}\`${rule.ci ? ", CI geprüft" : ""}. Ausgeliefert ist damit noch nichts.` +
-    (first && first !== base ? `\n\n⚠️ Der Standard-Branch hat sich im selben Moment bewegt (\`${first.slice(0, 7)}\` statt \`${base.slice(0, 7)}\`). Diese Kombination ist nicht geprüft, bitte lass die Checks auf dem Standard-Branch laufen.` : ""));
+  // Unmittelbar vor dem Merge noch einmal nachsehen: Kommentar, Label, Stand
+  const last = await ready();
+  if (!last || await baseHead(repo, branch) !== base) return; // Standard-Branch gerade bewegt: nächster Durchlauf arbeitet ihn ein
+  save({ merging: base });
+  try { await gh(["api", "-X", "PUT", `repos/${repo}/pulls/${pr.number}/merge`, "-f", `sha=${head}`, "-f", "merge_method=merge"]); }
+  catch (e) { if (/HTTP 4\d\d/.test(String(e))) save({ merging: undefined }); throw e; } // sonst unklar: Der nächste Durchlauf sieht nach
+  log("merge:merged", { repo, issue: n, pr: pr.number, head });
+  await markDone(cfg, repo, last.now, pr);
+  issue.labels = last.now.labels; // für die Vorschau
 }
-/** Neuer Stand nach dem Einarbeiten: Die Freigabe zieht mit, Prüflauf und CI beginnen neu. */
-const moved = (m: MergeProof, sha: string): MergeProof => ({ approved: sha, intent: undefined, verified: undefined, runs: undefined, problem: undefined, since: undefined, errors: undefined, told: m.told });
 
-/** PR gemergt → Fertig, Ablage des Issues aufräumen */
-async function markDone(cfg: Config, repo: string, issue: Issue) {
+/** PR gemergt → Fertig, Ablage des Issues aufräumen. Hat der Runner gemergt, erst den Abschluss melden: Danach ist der Nachweis weg. */
+async function markDone(cfg: Config, repo: string, issue: Issue, pr: { number: number; url: string }) {
+  const n = issue.number, m = readMerge(cfg, repo, n);
+  if (m?.merging) {
+    // Zwischen der letzten Abfrage und dem Merge kann der Standard-Branch gewandert sein. Der Merge kennt dafür keine Bedingung.
+    const first: string | undefined = await gh(["api", `repos/${repo}/pulls/${pr.number}`]).then((o) => gh(["api", `repos/${repo}/commits/${JSON.parse(o).merge_commit_sha}`])).then((o) => JSON.parse(o).parents[0]?.sha).catch(() => undefined);
+    await comment(repo, n, "merged", `### 🚀 Automatisch gemergt: ${pr.url}\n\nCode-Review und Abnahme bestanden, Checks grün auf \`${m.approved.slice(0, 7)}\`${cfg.autoMerge?.[repo]?.ci ? ", CI geprüft" : ""}. Ausgeliefert ist damit noch nichts.` +
+      (first === m.merging ? "" : `\n\n⚠️ Der Standard-Branch hat sich im selben Moment bewegt, oder das ließ sich nicht feststellen (geprüft auf \`${m.merging.slice(0, 7)}\`, gemergt auf \`${first?.slice(0, 7) ?? "?"}\`). Diese Kombination ist nicht geprüft, bitte lass die Checks auf dem Standard-Branch laufen.`));
+    writeMerge(cfg, repo, n, { ...m, merging: undefined });
+    mergeMetric(cfg, repo, n, "merged");
+  }
   await setStage(repo, issue, "done");
   await syncBoard(cfg, issue.url, "done");
-  for (const dir of [jobDir, scenarioDir, mergeDir]) rmSync(dir(cfg, repo, issue.number), { recursive: true, force: true });
-  for (const file of [stateFile, pinFile, inspectionFile, conflictFile, mergeFile]) rmSync(file(cfg, repo, issue.number), { force: true });
-  log("job:done", { repo, issue: issue.number });
+  for (const dir of [jobDir, scenarioDir, mergeDir]) rmSync(dir(cfg, repo, n), { recursive: true, force: true });
+  for (const file of [stateFile, pinFile, inspectionFile, conflictFile, mergeFile]) rmSync(file(cfg, repo, n), { force: true });
+  log("job:done", { repo, issue: n });
 }
 
 // ---------- Vorschau pro Pull Request (optional) ----------
@@ -1260,6 +1287,7 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
     log("job:stopped", { repo, issue: c.issue, reason: "Label entfernt oder Issue geschlossen" });
     await docker(["kill", c.name]).catch(() => {});
     await docker(["rm", "-f", c.name]).catch(() => {});
+    if (c.phase === "merge") rmSync(mergeDir(cfg, repo, c.issue), { recursive: true, force: true });
     slots.free++;
   }
 
@@ -1273,8 +1301,9 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
   const closed: Issue[] = JSON.parse(await gh(["issue", "list", "-R", repo, "--label", "factory:review", "--state", "closed",
     "--json", "number,title,body,url,labels,comments", "--limit", "20"]));
   for (const issue of [...closed, ...issues.filter((i) => stageOf(i) === "review")]) {
-    if (await findPr(repo, issue.number, "merged")) {
-      await markDone(cfg, repo, issue);
+    const pr = await findPr(repo, issue.number, "merged");
+    if (pr) {
+      await markDone(cfg, repo, issue, pr);
     }
   }
 

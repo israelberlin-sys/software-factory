@@ -16,4 +16,5 @@ if [ -n "$INSTALL" ]; then
   echo "[merge-check] Installation: $INSTALL"
   bash -lc "$INSTALL" > "$WORKDIR/setup.log" 2>&1 </dev/null || { echo "Installation fehlgeschlagen." | tee -a "$WORKDIR/setup.log" >&2; exit 3; }
 fi
-exec factory-verify
+# Fester Pfad: Was die Installation in den PATH legt, darf das Prüfprogramm nicht überdecken
+exec "${FACTORY_VERIFY:-/usr/local/bin/factory-verify}"
