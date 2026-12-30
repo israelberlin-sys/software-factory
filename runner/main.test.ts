@@ -58,10 +58,12 @@ test("writeJobFile ersetzt einen Symlink, statt in sein Ziel zu schreiben", () =
 });
 
 test("redact kennt auch andere Schlüssel in Befehlen", () => {
-  const out = redact("curl -H 'Authorization: Bearer abc.def' postgres://nutzer:geheim1@db/x STRIPE_SECRET_KEY=geheim2 DB_PASSWORD='geheim3' node_modules KEYS=3");
+  const out = redact("curl -H 'Authorization: Bearer abc.def' -H 'x: Bearer abc.defghijklmnopqrst' postgres://nutzer:geheim1@db/x STRIPE_SECRET_KEY=geheim2 DB_PASSWORD='geheim3' node_modules KEYS=3");
   assert.doesNotMatch(out, /abc\.def|geheim/);
   assert.match(out, /postgres:\/\/nutzer:\[entfernt\]@db\/x/);
   assert.match(out, /node_modules KEYS=3/);
+  const harmlos = "Vorschau mit Basic Auth, Bearer Token, http://localhost:3000/node_modules/@vite/client/a.js:12";
+  assert.equal(redact(harmlos), harmlos);
 });
 
 test("redact entfernt Zugangsdaten aus öffentlichen Texten", () => {
@@ -752,6 +754,14 @@ test("Scheitert der Start nach einem Abbruch, erfährt es der Mensch", async () 
     assert.match((await start(c, "working", "B")).comment, /verloren gegangen/);
   } finally { dockerError = ""; }
 });
+
+test("Geht der Bau eines Wunschs zweimal verloren, setzt „weiter“ den Bau fort, nicht die Abnahme", () => mitPr(async () => {
+  const c = cfg(), verlauf = [FERTIG, k("6", "Bitte blau")];
+  await start(c, "review", "B", verlauf);
+  await start(c, "working", "B", verlauf);
+  const { comment } = await start(c, "working", "B", verlauf);
+  assert.match(comment, /failed:build -->/);
+}));
 
 test("Wunsch während einer Abnahme, die mit Rückfrage oder Fehler endet, geht zuerst in den Bau", () => mitPr(async () => {
   for (const ende of ["question", "failed"]) {

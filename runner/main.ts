@@ -151,8 +151,8 @@ export function redact(text: string): string {
     .replace(/sk-ant-[A-Za-z0-9_-]+/g, "[Zugangsdaten entfernt]")
     .replace(/\b(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b/g, "[Zugangsdaten entfernt]")
     .replace(/\b(\w*(?:TOKEN|SECRET|PASSWORD|PASSWORT|_KEY))=\S+/g, "$1=[entfernt]")
-    .replace(/\b(Bearer|Basic) [\w.~+/=-]+/g, "$1 [entfernt]")
-    .replace(/(:\/\/[^\s:/@]+:)[^\s@]+@/g, "$1[entfernt]@");
+    .replace(/(Authorization: *\w+ )[^\s'"]+|\b((?:Bearer|Basic) )[\w.~+/=-]{16,}/gi, "$1$2[entfernt]")
+    .replace(/(:\/\/[^\s:/@]+:)[^\s@/]+@/g, "$1[entfernt]@");
 }
 
 // ---------- Dauerhafter Zustand pro Issue (nur für den Runner) ----------
@@ -843,12 +843,12 @@ async function maybeImprove(cfg: Config, freeSlots: number) {
 // ---------- Hauptschleife ----------
 
 /** Ein Lauf ging verloren (z. B. Server-Neustart): einmal automatisch neu starten, danach entscheidet der Mensch. */
-async function lostJob(cfg: Config, repo: string, issue: Issue): Promise<boolean> {
+async function lostJob(cfg: Config, repo: string, issue: Issue, phase: Phase): Promise<boolean> {
   const s = getState(cfg, repo, issue.number);
   if ((s.lostRetries ?? 0) < 1) { setState(cfg, repo, issue.number, { ...s, lostRetries: (s.lostRetries ?? 0) + 1 }); return true; }
   await setStage(repo, issue, "failed");
   await syncBoard(cfg, issue.url, "failed");
-  await comment(repo, issue.number, `failed:${lastFactoryMarker(issue)?.phase ?? "build"}`,
+  await comment(repo, issue.number, `failed:${phase}`,
     `### ⚠️ Der Lauf ist wiederholt verloren gegangen\n\nDie Factory startet ihn nicht noch einmal automatisch, damit keine Endlosschleife entsteht.\n\n_Schreib einen Kommentar, dann versucht sie es erneut._`);
   setState(cfg, repo, issue.number, { seen: s.seen, fresh: s.fresh, auto: s.auto });
   return false;
@@ -956,7 +956,7 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
       if (stageOf(now) === "review") continue;
       if (stageOf(now) === "accepting") next = { phase: "accept", mode: "new" };
     }
-    if (next.lost && !(await lostJob(cfg, repo, now))) continue;
+    if (next.lost && !(await lostJob(cfg, repo, now, next.phase))) continue;
 
     let extra: string | undefined;
     if (next.phase === "accept") {
