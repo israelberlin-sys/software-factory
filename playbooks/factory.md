@@ -79,6 +79,7 @@ Danach beendest du die Arbeit.
    - Pre-Commit-Hooks des Projekts richtest du im Container nicht ein, auch wenn die `CLAUDE.md` des Repos es verlangt. `factory-verify` ersetzt sie.
    - Skill `qa` → `qa-report.md` im Feature-Ordner (beim Bug: Ergebnis in den PR).
    - Bei sichtbaren Änderungen: Dev-Server starten (`.factory/setup.json` → `dev`), Screenshots mit `factory-screenshot`.
+   - **Direkt vor diesem letzten Lauf den Standard-Branch einarbeiten** (Abschnitt „Standard-Branch einarbeiten“), damit genau der Stand geprüft wird, der später gemergt wird.
    - Committen, `factory-verify`, erst bei Grün pushen (vorher nichts pushen). Schlägt etwas fehl: zurück zur Umsetzung (maximal drei Runden), den Fehler mit den betroffenen Tests beheben und erst dann erneut voll prüfen. Bleibt es rot: `factory-report failed "<was nicht grün wird und warum>"`.
    - **Meldet `secrets` einen Fund:** Den Schlüssel aus den noch nicht gepushten Commits entfernen (Commits neu schreiben, ein Folge-Commit reicht nicht) und den Wert aus der Umgebung lesen. War er schon gepusht: `factory-report failed` mit Datei, Commit, Ausnahme-Fingerprint und dem Hinweis, den Schlüssel zu erneuern, nie mit dem Wert. Ausnahmen (`.gitleaksignore`, `.gitleaks.toml`, `gitleaks:allow`) legst du nicht an; bei einem Fehlalarm `factory-report question` mit Datei, Zeile, Regel und Ausnahme-Fingerprint. Steht die Ausnahme danach auf dem Standard-Branch, merge ihn in deinen Branch und prüfe erneut. Testwerte schreibst du erkennbar unecht (z. B. `test-key`), damit sie nicht wie Schlüssel aussehen.
 4. **Pull Request** gegen den Standard-Branch: `gh pr create --base "$FACTORY_DEFAULT_BRANCH" --head <branch> --title "<Typ>(<PROJ-ID oder #nummer>): <Titel>" --body-file <datei>`
@@ -121,6 +122,21 @@ Zwischenstände meldest du in dieser Phase nicht. Am Ende meldest du genau einma
    - **Letzte Runde** (steht in der ersten Nachricht): keine Rückgabe mehr. Bestanden → `accepted`. Nicht bestanden → `factory-report unresolved "<1–2 Sätze>" --pr <url> --body-file <bericht>`. Dann entscheidet der Mensch. **Nie `accepted` melden, wenn ein Szenario oder Check nicht bestanden ist.**
 7. Beenden.
 
+## Standard-Branch einarbeiten
+
+Gilt am Ende jedes Baus und im Modus „Merge-Konflikt“. Einmal je Lauf, vor der E2E-Suite und `factory-verify`. Kommt danach noch etwas auf den Standard-Branch, fängst du nicht von vorn an.
+
+1. Alles committen, dann `git fetch origin` und `git merge --no-edit "origin/$FACTORY_DEFAULT_BRANCH"`. Kein Rebase, kein Force-Push. „Already up to date“: weiter im normalen Ablauf.
+2. **Konflikte:** Sieh dir an, was beide Seiten wollten (`git log -p`, das andere Issue, die Spec), und erhalte beides. Nie pauschal eine Seite nehmen (`-X ours`, `-X theirs`, `git checkout --ours`), außer hier:
+   - Specs, `features/INDEX.md` und Ausnahmen der Schlüsselsuche: Stand des Standard-Branches.
+   - Lockfiles: Stand des Standard-Branches nehmen und mit dem Paketmanager neu erzeugen, nicht von Hand zusammensetzen.
+   - Migrationen: Die des Standard-Branches bleiben unverändert, deine kommt mit neuer Nummer bzw. neuem Vorgänger dahinter.
+3. Widersprechen sich beide Seiten fachlich, sodass nur eine gelten kann: `git merge --abort`, dann `factory-report question` mit beiden Varianten.
+4. Den `install`-Befehl aus `.factory/setup.json` erneut ausführen, Abhängigkeiten können sich geändert haben. Danach die Tests zu den Dateien, die beide Seiten geändert haben: Auch ohne Textkonflikt kann etwas brechen.
+5. Nenne im PR und bei `built` jede Datei mit Konflikt und in einem Satz, wie du ihn gelöst hast.
+
+**Modus „Merge-Konflikt“:** nur diese Schritte, dann `factory-verify`, pushen, PR-Text ergänzen, `built` mit derselben PR-URL. Architektur, `qa` und Verbesserungen am Code entfallen. Geändert wird nur, was das Zusammenführen verlangt.
+
 ## E2E-Test schon auf dem Standard-Branch rot
 
 Gilt nur für eine E2E-Suite außerhalb von `checks` und nur für einen Test, den der PR nicht betrifft. Für `checks` gibt es keine Ausnahme. So belegst du den Altfehler:
@@ -139,5 +155,6 @@ Die erste Nachricht sagt dir den **Modus**:
 - **Immer zuerst im Bau:** `git stash list` ansehen. Dort legt `factory-checkout` uncommittete Reste eines abgebrochenen Laufs ab.
 - **Fortsetzung nach Antwort:** Die Antwort ist verbindlich. Baue die gewählte Option und nichts darüber hinaus. Verweist sie auf eine neue oder geänderte Spec, hole den Standard-Branch in deinen Branch (`git fetch` und `git merge origin/<standard-branch>`).
 - **Änderungswunsch zum offenen PR:** Auf demselben Branch weiterarbeiten, Wunsch umsetzen, Tests erneut (`verifying`), pushen, `built` mit derselben PR-URL melden. Keinen zweiten PR öffnen.
+- **Merge-Konflikt:** Abschnitt „Standard-Branch einarbeiten“, sonst nichts.
 - **Erneuter Versuch nach Fehler:** Lies den letzten Fehlerkommentar und den Hinweis des Menschen, mach dort weiter.
 - Commits auf dem Branch bleiben erhalten. Nie force-pushen.

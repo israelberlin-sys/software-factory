@@ -15,7 +15,7 @@ If `docs/stack.md` does not exist, derive the stack from the repo (manifests, co
 
 1. Read `features/<folder>/spec.md` and `features/<folder>/design.md`
 2. Read `docs/stack.md` — the stack and conventions are **binding**. For every name under "Stack-Packs" read `/factory/workflows/starter-kit/stacks/<name>.md` (stack-specific rules).
-3. Read `features/INDEX.md` → set the feature to `In Progress`
+3. Read `features/INDEX.md` for related features. Do not change it: the status lives on the issue and the board
 4. Look at what exists before creating anything new: `git ls-files | head -200`, existing components, routes, API/handlers, data access, tests
 5. Read `docs/design-system.md` and `.factory/setup.json` (install, dev, checks)
 
@@ -52,7 +52,6 @@ From `design.md` → "Backend nötig?". Backend means: database, user accounts, 
 - [ ] Loading, error and empty states exist
 - [ ] Backend (if any): migrations, RLS, validation, auth checks, integration tests
 - [ ] Lint, typecheck and affected tests pass locally (full suite and build follow in `factory-verify`)
-- [ ] `features/INDEX.md` status is `In Progress`
 - [ ] Short implementation notes added at the end of `design.md` ("Umsetzung": what was built, deviations from the plan and why)
 
 ## Commits

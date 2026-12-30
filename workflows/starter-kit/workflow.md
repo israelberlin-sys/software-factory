@@ -16,7 +16,7 @@ Pro Feature ein Ordner, Spec, Architektur und Testbericht getrennt:
 
 ```
 features/
-  INDEX.md                         Übersicht aller Features + Status + nächste freie ID
+  INDEX.md                         Übersicht aller Features + nächste freie ID
   PROJ-3-genre-sortierung/
     spec.md                        WAS: User Stories, Akzeptanzkriterien, Edge Cases (Vertrag, von dir)
     design.md                      WIE: Komponenten, Datenmodell, Tech-Entscheidungen (Factory)
@@ -46,7 +46,7 @@ Neu → In Prüfung → (Rückfrage | Abgelehnt) → Freigegeben → In Arbeit (
 
 ## Status in `features/INDEX.md`
 
-`Planned` (Spec fertig, von dir) → `Architected` → `In Progress` → `In Review` → `Approved` (QA bestanden)
+`Roadmap` (noch ohne Spec) → `Planned` (Spec fertig), beides pflegst du lokal. Ab der Übergabe zeigen Issue und Board den Stand. Die Factory ändert die Datei nicht: Sonst kollidieren alle offenen Pull Requests an dieser einen Tabelle.
 
 ## Einen anderen Workflow verwenden
 

@@ -16,14 +16,15 @@ Du läufst unbeaufsichtigt in einem Container. Niemand beantwortet Zwischenfrage
 
 1. Lies die Spec (`features/…/spec.md` des Features, sonst das Issue) samt Verlauf, die `CLAUDE.md` und, falls vorhanden, `docs/stack.md`.
 2. Sieh dir die Änderung an: `git diff "origin/$FACTORY_DEFAULT_BRANCH...HEAD"`. Lies den Code drumherum mit, vor allem die Aufrufer geänderter Funktionen.
-3. Nennt der Auftrag einen zuletzt begutachteten Stand, prüfe zuerst, ob die Befunde des letzten Code-Reviews behoben sind, dann das Neue seit diesem Stand. Den Rest rollst du nicht neu auf. Gibt es den Stand nicht mehr, begutachte alles.
+3. Nennt der Auftrag einen zuletzt begutachteten Stand, prüfe zuerst, ob die Befunde des letzten Code-Reviews behoben sind, dann das Neue seit diesem Stand mit dem Befehl aus dem Auftrag. Er lässt weg, was nur vom Standard-Branch dazukam. Den Rest rollst du nicht neu auf. Gibt es den Stand nicht mehr, begutachte alles.
 4. Such gezielt nach:
    - falschem Verhalten gegenüber der Spec, vergessenen Randfällen, Fehlerwegen und gleichzeitigen Zugriffen
    - Datenverlust: Migrationen, Löschen, Überschreiben, fehlende Transaktionen
    - Sicherheit: fehlende Rechteprüfung, ungeprüfte Eingaben, Geheimnisse im Code oder im Log
    - Verstößen gegen verbindliche Regeln der `CLAUDE.md`
    - Tests, die nichts beweisen oder so geändert wurden, dass sie einen Fehler verdecken
-5. Belege jeden Verdacht am Code oder stell ihn nach. Was sich nicht belegen lässt, ist höchstens ein Hinweis.
+5. Hat der Branch den Standard-Branch eingearbeitet, sieh dir jeden Merge an (`git log --merges -p --remerge-diff "origin/$FACTORY_DEFAULT_BRANCH..HEAD"`): Ist von beiden Seiten alles erhalten, was gelten soll? Verlorene Änderungen des Standard-Branches sind ein Befund dieses Pull Requests. Prüfe auch, ob Code ohne Textkonflikt noch zusammenpasst, etwa geänderte Signaturen.
+6. Belege jeden Verdacht am Code oder stell ihn nach. Was sich nicht belegen lässt, ist höchstens ein Hinweis.
 
 ## Was blockiert
 

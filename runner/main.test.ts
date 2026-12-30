@@ -382,6 +382,9 @@ let openIssues: any[] = [];
 let labelError = "";
 let refError = "";
 let openPr = false;
+let mergeable = "MERGEABLE";
+let baseSha = ""; // Stand des Standard-Branches, leer = wie der Job-Branch
+let behindBy = 0;
 let commentError = "";
 let dockerError = "";
 let exited: any = null; // ein beendeter Container für tick
@@ -393,13 +396,13 @@ let viewed: any = null; // Stand des Issues beim Nachladen, sonst wie in der Lis
     let out = "";
     if (cmd[0] === "gh" && cmd[1] === "issue" && cmd[2] === "view") out = JSON.stringify(viewed ?? (openIssues[0] ? { state: "OPEN", ...openIssues[0] } : issue([])));
     if (cmd[0] === "gh" && cmd[1] === "issue" && cmd[2] === "list") out = JSON.stringify(cmd.includes("open") ? openIssues : []);
-    if (cmd[0] === "gh" && cmd[1] === "pr" && cmd[2] === "list") out = openPr && cmd.includes("open") ? '[{"number":1,"url":"https://x/pull/1","state":"OPEN"}]' : "[]";
-    if (cmd[0] === "gh" && cmd[1] === "api" && String(cmd[2]).includes("/git/ref/heads/")) out = headSha + "\n";
+    if (cmd[0] === "gh" && cmd[1] === "pr" && cmd[2] === "list") out = openPr && cmd.includes("open") ? '[{"number":1,"url":"https://x/pull/1","state":"OPEN","mergeable":"' + mergeable + '"}]' : "[]";
+    if (cmd[0] === "gh" && cmd[1] === "api" && String(cmd[2]).includes("/git/ref/heads/")) out = (baseSha && !String(cmd[2]).includes("/heads/factory/") ? baseSha : headSha) + "\n";
     const path = String(cmd[2]);
     if (cmd[1] === "api" && path === "repos/a/b") out = JSON.stringify({ default_branch: "main" });
     if (cmd[1] === "api" && path.includes("/contents/.factory/setup.json"))
       out = JSON.stringify({ content: Buffer.from(JSON.stringify({ protected: protectedPaths })).toString("base64") });
-    if (cmd[1] === "api" && path.includes("/compare/")) out = JSON.stringify({ files: changed });
+    if (cmd[1] === "api" && path.includes("/compare/")) out = JSON.stringify({ files: changed, behind_by: behindBy });
     if (cmd[0] === "gh" && cmd[1] === "pr" && cmd[2] === "diff") out = "src/app/page.tsx\n";
     if (cmd[0] === "docker" && cmd[1] === "ps" && cmd.includes("label=software-factory=1") && exited) out = "sf-a-b-7\n";
     if (cmd[0] === "docker" && cmd[1] === "inspect" && exited) out = JSON.stringify([exited]);
@@ -1034,6 +1037,127 @@ test("Ein fehlerhaftes Issue hält die anderen nicht auf", async () => {
   viewed = { state: "OPEN", ...labeled("factory", "factory:new") };
   try { await tick(c); } finally { openIssues = []; viewed = null; }
   assert.ok(calls.some((x) => x.cmd[1] === "run" && x.cmd.includes("sf.issue=7")));
+});
+
+// ---------- Merge-Konflikte im Review ----------
+
+const KONFLIKT = { resolveConflicts: true };
+const konflikt = (c: Config) => { try { return JSON.parse(readFileSync(join(c.dataDir, "state", "a__b__7.conflict.json"), "utf8")); } catch { return null; } };
+async function imKonflikt<T>(f: () => Promise<T>) {
+  mergeable = "CONFLICTING"; baseSha = "main111";
+  try { return await mitPr(f); } finally { mergeable = "MERGEABLE"; baseSha = ""; behindBy = 0; }
+}
+const GRUEN = { "status.json": '{"status":"accepting","pr":"https://x/pull/1"}', "claude.jsonl": result(), get "verify.json"() { return JSON.stringify({ ok: true, sha: headSha, results: [{}] }); } };
+
+test("Konflikt im Review: genau ein Bau je Stand des Standard-Branches, danach Code-Review und Abnahme", () => imKonflikt(async () => {
+  const c = cfg({ ...KONFLIKT, ...INSPECT });
+  const r = await start(c, "review", "B", [FERTIG]);
+  assert.match(r.run!, /sf\.mode=conflict .*PHASE=build/);
+  assert.match(r.comment, /software-factory:notice/); // der Mensch liest den PR vielleicht gerade
+  assert.match(auftrag(c), /main111/);
+  await finishRun("build", GRUEN, 0, undefined, undefined, "B", c, "conflict");
+  assert.match((await start(c, "accepting", "B", [FERTIG, GEBAUT])).run!, /PHASE=inspect/);
+  await inspected(c, PASSED);
+  assert.match((await start(c, "accepting", "B", [FERTIG, GEBAUT, GEPRUEFT])).run!, /PHASE=accept/);
+  assert.equal((await start(c, "review", "B", [FERTIG])).run, undefined); // derselbe Stand: kein zweiter Versuch
+  baseSha = "main222";
+  assert.match((await start(c, "review", "B", [FERTIG])).run!, /sf\.mode=conflict/);
+}));
+
+test("Konflikt im Review: kein Lauf, wenn er aus ist, GitHub noch rechnet, kein PR offen oder der Mensch dran ist", () => imKonflikt(async () => {
+  assert.equal((await start(cfg(), "review", "B", [FERTIG])).run, undefined);
+  for (const stand of ["UNKNOWN", "MERGEABLE"]) {
+    mergeable = stand;
+    assert.equal((await start(cfg(KONFLIKT), "review", "B", [FERTIG])).run, undefined, stand);
+  }
+  mergeable = "CONFLICTING";
+  openPr = false;
+  assert.equal((await start(cfg(KONFLIKT), "review", "B", [FERTIG])).run, undefined);
+  openPr = true;
+  for (const stage of ["question", "failed", "rejected"]) assert.equal((await start(cfg(KONFLIKT), stage, "B", [FERTIG])).run, undefined, stage);
+  for (const phase of ["accept", "inspect"] as const) { // ungelöst: sonst begännen die Runden von vorn
+    const c = cfg(KONFLIKT);
+    await finishRun(phase, { "status.json": '{"status":"review","unresolved":true}', "claude.jsonl": result() }, 0, undefined, undefined, "B", c, "new", headSha);
+    assert.equal((await start(c, "review", "B", [k("5", `<!-- software-factory:review:${phase} -->`)])).run, undefined, phase);
+    await finishRun("accept", { "status.json": '{"status":"review"}', "claude.jsonl": result() }, 0, undefined, undefined, "B", c, "new", headSha);
+    assert.match((await start(c, "review", "B", [FERTIG])).run!, /sf\.mode=conflict/);
+  }
+}));
+
+test("Konflikt im Review: ein Kommentar des Menschen geht vor, zurückgehaltene Wünsche bleiben zurückgehalten", () => imKonflikt(async () => {
+  assert.match((await start(cfg(KONFLIKT), "review", "B", [FERTIG, k("6", "Bitte blau")])).run!, /sf\.mode=change-request/);
+  const c = cfg(KONFLIKT);
+  mkdirSync(join(c.dataDir, "state"));
+  writeFileSync(join(c.dataDir, "state", "a__b__7.json"), JSON.stringify({ seen: ["5"], auto: 4 }));
+  assert.equal((await start(c, "review", "B", [k("4", "Wunsch aus einem Lauf"), FERTIG])).run, undefined);
+}));
+
+test("Konflikt bei pocock: Einstieg beim Abschluss, eine geänderte Spec startet nichts", () => imKonflikt(async () => {
+  const c = cfg({ ...KONFLIKT, workflow: "pocock" });
+  pin(c, "B", "factory:new");
+  const r = await start(c, "review", "B", [FERTIG]);
+  assert.match(r.run!, /WORKFLOW=pocock -e PHASE=build/);
+  assert.equal(r.step, "finish");
+  const d = cfg({ ...KONFLIKT, workflow: "pocock" });
+  pin(d, "B", "factory:new");
+  const neu = await start(d, "review", "anderer Text", [FERTIG]);
+  assert.equal(neu.run, undefined);
+  assert.equal(neu.comment, "");
+}));
+
+test("Konflikt: gilt erst als gelöst, wenn der Standard-Branch wirklich drin ist, auch nach einer Wiederholung", () => imKonflikt(async () => {
+  for (const mode of ["conflict", "retry", "answer"]) {
+    const c = cfg(KONFLIKT);
+    await start(c, "review", "B", [FERTIG]);
+    behindBy = 2;
+    const r = await finishRun("build", GRUEN, 0, undefined, undefined, "B", c, mode);
+    assert.equal(r.metric.status, "failed", mode);
+    assert.match(r.failedComment, /main111/);
+    assert.match((await start(c, "failed", "B", [FERTIG, k("8", "<!-- software-factory:failed:build -->"), k("9", "weiter")])).run!, /PHASE=build/);
+    assert.match(auftrag(c), /main111/); // auch der nächste Versuch weiß, was offen ist
+    behindBy = 0;
+    assert.equal((await finishRun("build", GRUEN, 0, undefined, undefined, "B", c, "retry")).metric.status, "accepting");
+    behindBy = 2; // danach darf der Standard-Branch weiterlaufen
+    assert.equal((await finishRun("build", GRUEN, 0, undefined, undefined, "B", c, "change-request")).metric.status, "accepting");
+  }
+}));
+
+test("Konflikt: von außen beendet startet derselbe Lauf einmal neu", () => imKonflikt(async () => {
+  const c = cfg(KONFLIKT);
+  await start(c, "review", "B", [FERTIG]);
+  assert.equal((await finishRun("build", {}, 143, undefined, undefined, "B", c, "conflict")).metric.status, "aborted");
+  assert.match((await start(c, "working", "B", [FERTIG, k("6", "<!-- software-factory:notice -->")])).run!, /sf\.mode=conflict/);
+}));
+
+test("Folge-Review: Der Auftrag zeigt nur Eigenes, nicht was vom Standard-Branch dazukam", () => mitPr(async () => {
+  const c = cfg(INSPECT);
+  await inspected(c, '{"status":"working"}');
+  headSha = "def5678";
+  try { await start(c, "accepting", "B", [GEBAUT]); } finally { headSha = "abc1234"; }
+  const befehl = auftrag(c).match(/`(git log -p --remerge-diff [^`]+)`/)?.[1];
+  assert.ok(befehl);
+  const d = tmp(), git = (...a: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...a], { cwd: d, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+  const commit = (datei: string, text: string) => { writeFileSync(join(d, datei), text); git("add", "."); git("commit", "-qm", text.trim()); };
+  git("init", "-q", "-b", "main"); commit("f", "alt\n");
+  git("checkout", "-qb", "job"); commit("f", "eigen\n");
+  const last = git("rev-parse", "HEAD");
+  git("checkout", "-q", "main"); commit("f", "fremd\n"); commit("anderes", "nur fremd\n");
+  git("update-ref", "refs/remotes/origin/main", "HEAD"); git("checkout", "-q", "job");
+  assert.throws(() => git("merge", "origin/main"));
+  commit("f", "aufgeloest\n");
+  const zeigt = execFileSync("bash", ["-c", befehl!.replace("abc1234", last)], { cwd: d, encoding: "utf8", env: { ...process.env, FACTORY_DEFAULT_BRANCH: "main" } });
+  assert.match(zeigt, /\+aufgeloest/);
+  assert.doesNotMatch(zeigt, /diff --git a\/anderes/);
+}));
+
+test("Statistik: ein Lauf zählt auch bei wiederholter Auswertung nur einmal", async () => {
+  const c = cfg();
+  commentError = "HTTP 502";
+  await assert.rejects(finishRun("build", {}, 0, undefined, undefined, "B", c));
+  commentError = "";
+  await finishRun("build", {}, 0, undefined, undefined, "B", c);
+  assert.equal(readFileSync(join(c.dataDir, "metrics.jsonl"), "utf8").trim().split("\n").length, 1);
+  assert.equal(readdirSync(join(c.dataDir, "runs")).length, 1);
 });
 
 test("Code-Review nutzt für alle Workflows dieselbe Anleitung", () => {
