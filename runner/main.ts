@@ -497,7 +497,7 @@ async function imageFor(cfg: Config, repo: string): Promise<string> {
 
 const modelFor = (cfg: Config, phase: Phase) => (phase === "inspect" && cfg.inspectModel) || cfg.model;
 
-async function launch(cfg: Config, repo: string, issue: Issue, phase: Phase, mode: Mode, prUrl?: string, extra?: string, auto = 0, sha?: string, light = false) {
+async function launch(cfg: Config, repo: string, issue: Issue, phase: Phase, mode: Mode, prUrl?: string, extra?: string, auto = 0, sha?: string, plan = { auto: false, light: false }) {
   const name = containerName(repo, issue.number);
   const dir = jobDir(cfg, repo, issue.number);
   const state = getState(cfg, repo, issue.number);
@@ -556,12 +556,12 @@ async function launch(cfg: Config, repo: string, issue: Issue, phase: Phase, mod
     "run", "-d", "--name", name,
     "--label", "software-factory=1", "--label", `sf.repo=${repo}`, "--label", `sf.issue=${issue.number}`, "--label", `sf.phase=${phase}`, "--label", `sf.mode=${mode}`, "--label", `sf.workflow=${cfg.workflow}`,
     ...(sha ? ["--label", `sf.sha=${sha}`] : []),
-    ...(light ? ["--label", "sf.light=1"] : []),
+    ...(plan.light ? ["--label", "sf.light=1"] : []),
     ...agentLimits(cfg),
     "-e", `REPO=${repo}`, "-e", `ISSUE=${issue.number}`, "-e", `BRANCH=factory/${issue.number}`,
     "-e", `MODEL=${modelFor(cfg, phase)}`, "-e", `WORKFLOW=${cfg.workflow}`, "-e", `PHASE=${phase}`,
     ...(cfg.e2eWorkers ? ["-e", `E2E_WORKERS=${cfg.e2eWorkers}`] : []),
-    ...(phase === "accept" && sha && autoMergeOn(cfg, repo, issue) ? ["-e", "AUTO_MERGE=1"] : []), // nur für den Schlusssatz der Abnahme
+    ...(plan.auto ? ["-e", "AUTO_MERGE=1"] : []), // nur für den Schlusssatz der Abnahme
     "-e", "GH_TOKEN", "-e", authVar, // Werte kommen aus der Umgebung, nicht aus der Kommandozeile
     "-v", `${dir}:/work`, ...scenarioMount,
     image,
@@ -988,17 +988,19 @@ async function mergePlan(repo: string, rule: NonNullable<Config["autoMerge"]>[st
 }
 
 /**
- * Darf die Abnahme `factory-verify` auslassen? Nur, wenn es auf genau diesem Stand im Bau grün war und vor dem automatischen
- * Merge sicher noch einmal läuft. Mergt am Ende der Mensch, läuft es wie bisher in der Abnahme. Jeder Zweifel heißt nein.
+ * Womit die Abnahme rechnen kann. `auto`: Der Runner mergt danach selbst, das steht im Schlusssatz der Abnahme. `light`: Sie darf
+ * `factory-verify` auslassen, weil es auf genau diesem Stand im Bau grün war und vor dem automatischen Merge sicher noch einmal
+ * läuft. Mergt am Ende der Mensch, läuft es in der Abnahme. Jeder Zweifel heißt volle Prüfung.
  */
-async function lightAccept(cfg: Config, repo: string, issue: Issue, sha: string): Promise<boolean> {
-  if (!autoMergeOn(cfg, repo, issue) || ruleProblem(cfg.autoMerge![repo]) || readBuilt(cfg, repo, issue.number) !== sha) return false;
+async function acceptPlan(cfg: Config, repo: string, issue: Issue, sha: string): Promise<{ auto: boolean; light: boolean }> {
+  if (!autoMergeOn(cfg, repo, issue) || ruleProblem(cfg.autoMerge![repo])) return { auto: false, light: false };
   try {
     const base = await baseHead(repo, JSON.parse(await gh(["api", `repos/${repo}`])).default_branch);
-    return !("key" in await mergePlan(repo, cfg.autoMerge![repo], base, sha));
+    const auto = !("key" in await mergePlan(repo, cfg.autoMerge![repo], base, sha));
+    return { auto, light: auto && readBuilt(cfg, repo, issue.number) === sha };
   } catch (e) {
     log("accept:full-check", { repo, issue: issue.number, error: redact(String(e)).slice(0, 300) });
-    return false;
+    return { auto: true, light: false }; // eine Störung jetzt ändert nichts daran, wer später mergt
   }
 }
 
@@ -1462,20 +1464,20 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
     if (next.lost && !(await lostJob(cfg, repo, now, next.phase))) return;
 
     let extra: string | undefined;
-    const light = next.phase === "accept" && !!sha && await lightAccept(cfg, repo, now, sha);
+    const plan = next.phase === "accept" && sha ? await acceptPlan(cfg, repo, now, sha) : undefined;
     if (next.phase === "accept" || next.phase === "inspect") {
       const inspect = next.phase === "inspect", reworks = reworksSinceApproval(now, next.phase);
       extra = `${inspect ? "Review" : "Abnahme"}-Runde: ${reworks + 1}${reworks >= cfg.maxReworks ? ` (letzte Runde: keine Rückgabe mehr. Bestanden → ${inspect ? "passed" : "accepted"}, sonst unresolved)` : ""}`;
       if (inspect && inspection.last) extra += `\n- Zuletzt begutachteter Stand: ${inspection.last}. Neu ist, ohne die Änderungen vom Standard-Branch: \`git log -p --remerge-diff ${inspection.last}..HEAD --not "origin/$FACTORY_DEFAULT_BRANCH"\``;
     }
-    if (light) extra += `\n- Prüfkette: \`factory-verify\` entfällt in dieser Abnahme. Es war im Bau auf genau diesem Stand (\`${sha!.slice(0, 7)}\`) grün und läuft vor dem automatischen Merge noch einmal ohne Agent. Schreib das so in den Bericht. Alles andere prüfst du wie immer, auch eine E2E-Suite, die nicht unter \`checks\` steht (außer der Branch ändert nur Text, siehe \`factory-verify --text-only\`).`;
+    if (plan?.light) extra += `\n- Prüfkette: \`factory-verify\` entfällt in dieser Abnahme. Es war im Bau auf genau diesem Stand (\`${sha!.slice(0, 7)}\`) grün und läuft vor dem automatischen Merge noch einmal ohne Agent. Schreib das so in den Bericht. Alles andere prüfst du wie immer, auch eine E2E-Suite, die nicht unter \`checks\` steht (außer der Branch ändert nur Text, siehe \`factory-verify --text-only\`).`;
     const known = conflict && readConflict(cfg, repo, issue.number);
     if (conflict && known && !(known.open && known.tried === conflict.base)) {
       await comment(repo, issue.number, "notice", `### 🔀 Der Pull Request kollidiert mit dem Standard-Branch\n\nDie Factory arbeitet ihn jetzt ein und löst den Konflikt. Danach wird der neue Stand wieder geprüft. Bitte warte mit Review und Merge, bis das Issue wieder in „Review“ steht.`);
       writeConflict(cfg, repo, issue.number, { ...known, tried: conflict.base, open: true });
     }
     // Prüfung, Rückgabe und Wiederholung lassen den Zähler stehen, ein Wunsch im Ruhezustand setzt ihn zurück
-    await launch(cfg, repo, now, next.phase, next.mode, prUrl, extra, next.auto ?? (next.mode === "change-request" && stageOf(now) !== "working" ? 0 : saved.auto), sha, light);
+    await launch(cfg, repo, now, next.phase, next.mode, prUrl, extra, next.auto ?? (next.mode === "change-request" && stageOf(now) !== "working" ? 0 : saved.auto), sha, plan);
     issue.labels = now.labels; // für die Vorschau
     slots.free--;
   };

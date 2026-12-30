@@ -1472,6 +1472,7 @@ test("Auto-Merge: bei reinem Text dürfen Pflicht-Checks fehlen, sonst nicht", (
 }));
 
 test("Abnahme ohne Prüfkette: nur wenn der Bau hier grün war und der Runner sicher selbst prüft und mergt", () => autoTest(async () => {
+  let satz = ""; // wer laut Schlusssatz der Abnahme mergt
   const abnahme = async (vorher: (c: Config) => void = () => {}, extra: any = {}, ...labels: string[]) => {
     const c = cfg({ ...AUTO, ...extra } as any);
     await start(c, "approved", "B");
@@ -1482,17 +1483,22 @@ test("Abnahme ohne Prüfkette: nur wenn der Bau hier grün war und der Runner si
     assert.match(r.run!, /PHASE=accept/);
     const light = /sf\.light=1/.test(r.run!);
     assert.equal(/`factory-verify` entfällt in dieser Abnahme/.test(auftrag(c)), light);
+    satz = /AUTO_MERGE=1/.test(r.run!) ? "Runner" : "Mensch";
     return light;
   };
   changed = [{ filename: "src/a.ts" }];
   assert.equal(await abnahme(), true);
+  assert.equal(satz, "Runner");
   assert.equal(await abnahme(undefined, {}, "manuell"), false);
+  assert.equal(satz, "Mensch");
   assert.equal(await abnahme(undefined, { autoMerge: undefined }), false);
   assert.equal(await abnahme(undefined, { autoMerge: { "a/b": { on: true, manual: "^x" } } }), false);
   const stand = (c: Config) => join(c.dataDir, "state", "a__b__7.built.json");
   assert.equal(await abnahme((c) => rmSync(stand(c))), false);
+  assert.equal(satz, "Runner"); // voll geprüft, gemergt wird trotzdem automatisch
   assert.equal(await abnahme((c) => writeFileSync(stand(c), '{"sha":"alt0000"}')), false);
   assert.equal(await abnahme(() => { compareErrors = 1; }), false);
+  assert.equal(satz, "Runner"); // eine Störung ändert nichts daran, wer am Ende mergt
   compareErrors = 0;
   workflows = true;
   assert.equal(await abnahme(), false);
@@ -1500,6 +1506,7 @@ test("Abnahme ohne Prüfkette: nur wenn der Bau hier grün war und der Runner si
   assert.equal(await abnahme(), false);
   baseChecks = { test: "x" }; changed = [{ filename: "CLAUDE.md" }];
   assert.equal(await abnahme(), false);
+  assert.equal(satz, "Mensch");
   changed = [{ filename: "src/a.ts" }]; protectedPaths = ["^src/"];
   // Den Bau nimmt der Runner dann schon nicht an, hier zählt nur die Abnahme
   try { const c = cfg(AUTO as any); await inspected(c, PASSED); mkdirSync(join(c.dataDir, "state"), { recursive: true });
