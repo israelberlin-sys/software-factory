@@ -80,7 +80,7 @@ case "$STAGE" in
     { echo "$MARK"; echo "### ⛔ So kann die Factory das nicht umsetzen"; echo; echo "$SUMMARY"; echo; echo "$QUESTION"; echo;
       echo "_Wenn du die Spec angepasst hast, schreib hier einen kurzen Kommentar. Dann prüft die Factory erneut._"; } | comment ;;
   built)
-    { echo "$MARK"; echo "### 🔎 Pull Request erstellt, unabhängige Abnahme folgt: $PR_URL"; echo; echo "$SUMMARY"; } | comment ;;
+    { echo "$MARK"; echo "### 🔎 Pull Request erstellt, unabhängige Prüfung folgt: $PR_URL"; echo; echo "$SUMMARY"; } | comment ;;
   passed)
     { echo "$MARK"; echo "### 🔬 Code-Review bestanden, Abnahme folgt"; echo; echo "$SUMMARY";
       if [ -n "$BODY_FILE" ] && [ -f "$BODY_FILE" ]; then echo; cat "$BODY_FILE"; fi; } | comment ;;

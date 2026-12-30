@@ -966,6 +966,72 @@ test("Code-Review und Abnahme zählen ihre Runden getrennt", () => mitPr(async (
   assert.match(auftrag(d), /Review-Runde: 1\n/);
 }));
 
+const nachweis = (c: Config) => { try { return JSON.parse(readFileSync(join(c.dataDir, "state", "a__b__7.inspect.json"), "utf8")); } catch { return null; } };
+
+test("Code-Review: Rückgabe und ungelöst hinterlassen keinen Nachweis", async () => {
+  for (const status of ['{"status":"working"}', '{"status":"review","unresolved":true}']) {
+    const c = cfg(INSPECT);
+    await inspected(c, status);
+    assert.deepEqual(nachweis(c), { last: headSha });
+  }
+});
+
+test("Code-Review: ein leerer Commit ist eine Störung, kein Weg in die Abnahme", () => mitPr(async () => {
+  try { headSha = ""; assert.equal((await start(cfg(INSPECT), "accepting", "B", [GEBAUT])).run, undefined); } finally { headSha = "abc1234"; }
+}));
+
+test("Letzte Runde: eine weitere Rückgabe nimmt der Runner nicht an", async () => {
+  for (const phase of ["inspect", "accept"] as const) {
+    const rück = (id: string) => k(id, `<!-- software-factory:rework:${phase} -->`);
+    for (const [anzahl, erwartet] of [[2, "working"], [3, "failed"]] as const) {
+      viewed = { state: "OPEN", ...labeled("factory", "factory:working"), comments: Array.from({ length: anzahl }, (_, i) => rück(String(i))) };
+      try {
+        const r = await finishRun(phase, { "status.json": '{"status":"working"}', "claude.jsonl": result() }, 0, undefined, undefined, "B", cfg({ ...INSPECT, maxReworks: 2 }), "new", headSha);
+        assert.equal(r.metric.status, erwartet, `${phase} ${anzahl}`);
+        if (erwartet === "failed") assert.match(r.failedComment, /failed:build -->/); // ein Kommentar behebt die Befunde, statt denselben Stand neu zu prüfen
+      } finally { viewed = null; }
+    }
+  }
+});
+
+test("Code-Review: eine neue Prüfung verwirft den alten Nachweis", async () => {
+  const c = cfg(INSPECT);
+  await inspected(c, PASSED);
+  assert.equal(nachweis(c).passed, headSha);
+  await start(c, "new", "B");
+  assert.equal(nachweis(c), null);
+});
+
+test("Code-Review: ohne offenen PR geht ein Wunsch nicht verloren, geänderte pocock-Spec hält an", async () => {
+  const c = cfg(INSPECT);
+  await start(c, "accepting", "B", [GEBAUT]);
+  const verlauf = [GEBAUT, k("6", "Bitte blau"), k("7", GEPRUEFT.body)];
+  assert.match((await start(c, "inspecting", "B", verlauf)).run!, /PHASE=inspect/);
+  await mitPr(async () => assert.match((await start(c, "inspecting", "B", verlauf)).run!, /PHASE=build/));
+  const p = cfg({ ...INSPECT, workflow: "pocock" });
+  await start(p, "accepting", "B", [GEBAUT]);
+  const neu = await start(p, "inspecting", "anderer Text", [GEBAUT]);
+  assert.equal(neu.run, undefined);
+  assert.match(neu.comment, /failed:inspect/);
+});
+
+test("Ein fehlerhaftes Issue hält die anderen nicht auf", async () => {
+  setFactoryLogin("bot");
+  const c = cfg({ repos: ["a/b"] });
+  openIssues = [{ ...labeled("factory", "factory:question"), number: 6, comments: null }, { ...labeled("factory", "factory:new"), comments: [] }];
+  calls.length = 0;
+  viewed = { state: "OPEN", ...labeled("factory", "factory:new") };
+  try { await tick(c); } finally { openIssues = []; viewed = null; }
+  assert.ok(calls.some((x) => x.cmd[1] === "run" && x.cmd.includes("sf.issue=7")));
+});
+
+test("Code-Review nutzt für alle Workflows dieselbe Anleitung", () => {
+  const text = readFileSync(join(import.meta.dirname, "..", "image", "entrypoint.sh"), "utf8");
+  const wahl = text.slice(text.indexOf("PLAYBOOK="), text.indexOf("set +e"));
+  for (const [phase, erwartet] of [["inspect", "/factory/inspect.md"], ["accept", "/factory/playbook.md"]])
+    assert.equal(spawnSync("bash", ["-c", `set -euo pipefail\n${wahl}\necho "$PLAYBOOK"`], { encoding: "utf8", env: { ...process.env, WORKFLOW: "starter-kit", PHASE: phase } }).stdout.trim(), erwartet);
+});
+
 test("Board: vorhandene Spalten behalten ihre ID, sonst verlören die Karten ihren Status", () => {
   const text = columnOptions([{ id: "x1", name: "Fertig" }, { id: "x2", name: "Todo" }]);
   assert.match(text, /\{id: "x1", name: "Fertig"/);

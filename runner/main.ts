@@ -504,6 +504,8 @@ async function launch(cfg: Config, repo: string, issue: Issue, phase: Phase, mod
       `🏭 Die Factory hat das Issue übernommen und prüft es jetzt. Den Fortschritt siehst du am Status (Label bzw. Board).`);
   }
   const status = PHASE_STAGE[phase];
+  // Neue Prüfung, vielleicht neue Spec: Der alte Nachweis und sein Delta gelten nicht mehr
+  if (phase === "check") rmSync(inspectionFile(cfg, repo, issue.number), { force: true });
   // Testszenarien liegen außerhalb des Repos: Prüfung schreibt sie, Abnahme liest sie. Bau und Code-Review sehen sie nie, dessen Befunde gehen an den Bau
   const scen = scenarioDir(cfg, repo, issue.number);
   mkdirSync(scen, { recursive: true });
@@ -567,7 +569,11 @@ async function protectedProblem(repo: string, head: string): Promise<string | nu
 /** Stand des Job-Branches oder der Grund, warum er fehlt. Nur ein 404 heißt „nicht gepusht“, alles andere ist eine Störung. */
 async function branchHead(repo: string, issue: number): Promise<{ head: string } | { problem: string; missing?: boolean }> {
   for (let i = 1; ; i++) {
-    try { return { head: (await gh(["api", `repos/${repo}/git/ref/heads/factory/${issue}`, "--jq", ".object.sha"])).trim() }; }
+    try {
+      const head = (await gh(["api", `repos/${repo}/git/ref/heads/factory/${issue}`, "--jq", ".object.sha"])).trim();
+      if (!head) throw new Error("leere Antwort");
+      return { head };
+    }
     catch (e) {
       if (String(e).includes("(HTTP 404)")) return { problem: `Der Branch \`factory/${issue}\` wurde nicht gepusht.`, missing: true };
       if (i === 3) return { problem: `Der Branch \`factory/${issue}\` ließ sich bei GitHub nicht abfragen: ${redact(String(e)).slice(0, 300)}` };
@@ -633,12 +639,21 @@ async function finish(cfg: Config, c: Container, reason?: string) {
     accept: ["review", "working", "question", "failed"], // working = Rückgabe an die Entwicklung
   };
   let problem = reason ?? null;
+  let retryPhase = c.phase; // womit es nach einem Kommentar des Menschen weitergeht
   if (!problem && !(status.status && endStates[c.phase].includes(status.status))) problem = "Der Lauf hat kein Ergebnis gemeldet.";
   if (!problem && (c.exitCode !== 0 || result.is_error)) problem = `Claude Code wurde mit einem Fehler beendet (Exit-Code ${c.exitCode}).`;
   if (!problem && c.phase === "build" && status.status === "accepting") problem = await checkBuild(c.repo, c.issue, dir, status.pr);
   if (!problem && c.phase === "inspect" && status.status === "review" && !status.unresolved) problem = "Das Code-Review kann die Abnahme nicht überspringen.";
   if (!problem && ((c.phase === "accept" && status.status === "review") || (c.phase === "inspect" && ["accepting", "review"].includes(status.status!))))
     problem = await checkAccepted(c.repo, c.issue, c.sha);
+  if (!problem && (c.phase === "inspect" || c.phase === "accept") && status.status === "working") {
+    // Der Kommentar dieser Rückgabe ist schon mitgezählt
+    const issue: Issue = JSON.parse(await gh(["issue", "view", String(c.issue), "-R", c.repo, "--json", "number,comments"]));
+    if (reworksSinceApproval(issue, c.phase) > cfg.maxReworks) {
+      problem = `${PHASE_NAME[c.phase]}: Nach der letzten Runde ist keine Rückgabe mehr möglich. Die Befunde stehen im Kommentar darüber.`;
+      retryPhase = "build";
+    }
+  }
   const workflow = c.workflow ?? cfg.workflow;
   if (workflow === "pocock") problem = [problem, await specProblem(cfg, c.repo, c.issue)].filter(Boolean).join(" ") || null;
   const ended = !problem;
@@ -698,7 +713,7 @@ async function finish(cfg: Config, c: Container, reason?: string) {
     const issue = JSON.parse(await gh(["issue", "view", String(c.issue), "-R", c.repo, "--json", "number,title,body,url,labels,comments"]));
     await setStage(c.repo, issue, "failed");
     await syncBoard(cfg, issue.url, "failed");
-    await comment(c.repo, c.issue, `failed:${c.phase}`,
+    await comment(c.repo, c.issue, `failed:${retryPhase}`,
       `### ⚠️ Der Lauf wurde ohne gültiges Ergebnis beendet\n\n**Grund:** ${problem}\n\n` +
       (detail ? "Letzte Ausgabe:\n```\n" + detail + "\n```\n\n" : "") +
       `_Schreib einen Kommentar mit einem Hinweis, dann versucht die Factory es erneut._`);
@@ -965,37 +980,37 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
     }
   }
 
-  for (const issue of issues) {
+  const handle = async (issue: Issue) => {
     const status = stageOf(issue);
     const running = containers.find((c) => c.repo === repo && c.issue === issue.number && openNumbers.has(c.issue));
     if (running) {
       // Genauen Schritt aus dem laufenden Job aufs Board bringen
       const step = readJobJson(join(jobDir(cfg, repo, issue.number), "status.json"), 10_000)?.step || undefined;
       if (status) await syncBoard(cfg, issue.url, status, step);
-      continue;
+      return;
     }
     if (!status) { await setStage(repo, issue, "new"); }
     const current = stageOf(issue)!;
     await syncBoard(cfg, issue.url, current);
-    if (current === "done") continue;
+    if (current === "done") return;
 
     // Obergrenze erreicht: einmal Bescheid geben, ab dann löst nur ein neuer Kommentar etwas aus
     const saved = getState(cfg, repo, issue.number);
     if (current === "review" && saved.auto === MAX_AUTO && !nextStep(cfg, issue, saved) && unseenComments(cfg, issue, saved).length) {
       await comment(repo, issue.number, "notice", `### ✋ Kommentare aus laufenden Jobs haben ${MAX_AUTO} Bau-Läufe in Folge ausgelöst\n\nWeitere startet die Factory nicht von selbst. _Ist noch etwas offen, schreib es bitte noch einmal hier._`);
       setState(cfg, repo, issue.number, { ...saved, auto: MAX_AUTO + 1 });
-      continue;
+      return;
     }
     // Ein gemeinsamer Platz-Pool für alle Phasen. Ohne freien Platz bleibt das Issue in seinem Status und kommt beim nächsten Durchlauf dran.
-    if (slots.free <= 0 || !nextStep(cfg, issue, saved)) continue;
+    if (slots.free <= 0 || !nextStep(cfg, issue, saved)) return;
     // Die Liste kann Minuten alt sein: mit dem aktuellen Issue entscheiden und starten
     const now: Issue & { state: string } = JSON.parse(await gh(["issue", "view", String(issue.number), "-R", repo, "--json", "state,number,title,body,url,labels,comments"]));
-    if (now.state !== "OPEN" || !now.labels.some((l) => l.name === cfg.label)) continue;
+    if (now.state !== "OPEN" || !now.labels.some((l) => l.name === cfg.label)) return;
     let next: { phase: Phase; mode: Mode; lost?: boolean; auto?: number } | null = nextStep(cfg, now, saved);
-    if (!next) continue;
+    if (!next) return;
     const prUrl = ["inspect", "accept"].includes(next.phase) || ["rework", "change-request"].includes(next.mode) ? (await findPr(repo, issue.number, "open"))?.url : undefined;
     if (next.mode === "change-request" && !prUrl) {
-      if (stageOf(now) === "review") continue;
+      if (stageOf(now) === "review") return;
       if (["inspecting", "accepting"].includes(stageOf(now)!)) next = { phase: "accept", mode: "new" };
     }
     // Jeder Weg in die Abnahme führt hier vorbei: ohne Nachweis für genau diesen Commit zuerst das Code-Review
@@ -1006,17 +1021,17 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
         const branch = await branchHead(repo, issue.number);
         if ("problem" in branch) {
           log("inspect:no-head", { repo, issue: issue.number, problem: branch.problem });
-          if (!branch.missing) continue; // Störung: nächster Durchlauf
+          if (!branch.missing) return; // Störung: nächster Durchlauf
           await setStage(repo, now, "failed");
           await syncBoard(cfg, now.url, "failed");
           await comment(repo, issue.number, "failed:build", `### ⚠️ Der nächste Lauf wurde nicht gestartet\n\n**Grund:** ${branch.problem}\n\n_Schreib einen Kommentar, dann baut die Factory erneut._`);
-          continue;
+          return;
         }
         sha = branch.head;
       }
-      next.phase = sha && inspection.passed !== sha ? "inspect" : "accept";
+      next.phase = cfg.inspectModel && inspection.passed !== sha ? "inspect" : "accept";
     }
-    if (next.lost && !(await lostJob(cfg, repo, now, next.phase))) continue;
+    if (next.lost && !(await lostJob(cfg, repo, now, next.phase))) return;
 
     let extra: string | undefined;
     if (next.phase === "accept" || next.phase === "inspect") {
@@ -1028,6 +1043,10 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
     await launch(cfg, repo, now, next.phase, next.mode, prUrl, extra, next.auto ?? (next.mode === "change-request" && stageOf(now) !== "working" ? 0 : saved.auto), sha);
     issue.labels = now.labels; // für die Vorschau
     slots.free--;
+  };
+  for (const issue of issues) {
+    try { await handle(issue); }
+    catch (e) { log("issue:error", { repo, issue: issue.number, error: String(e) }); }
   }
 
   await syncPreviews(cfg, repo, issues).catch((e) => log("preview:error", { repo, error: String(e) }));

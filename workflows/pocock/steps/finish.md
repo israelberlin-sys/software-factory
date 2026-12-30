@@ -2,7 +2,7 @@
 
 Die Umsetzung ist fertig, alles liegt lokal auf `factory/$ISSUE`. Jetzt die Belege, dann Push, Pull Request und Meldung.
 
-1. Steht im Verlauf eine Antwort oder ein Hinweis des Menschen oder ein Befund der letzten Abnahme, der noch nicht umgesetzt ist: zuerst das.
+1. Steht im Verlauf eine Antwort oder ein Hinweis des Menschen oder ein Befund aus dem letzten Code-Review oder der letzten Abnahme, der noch nicht umgesetzt ist: zuerst das.
 2. Alles committen, dann `factory-verify` im Repo-Ordner.
    - Das ist der volle Testlauf, vorher keinen zusätzlichen starten. Ausnahme: Eine E2E-Suite, die nicht in `.factory/setup.json` unter `checks` steht, läuft direkt davor einmal ganz, sofern `docs/stack.md` sie nicht für die Factory ausnimmt (z. B. nur in der CI). Dann richtest du sie nicht ein, sondern vermerkst es im PR. Maßgeblich ist der Stand auf dem Standard-Branch (`git show "origin/$FACTORY_DEFAULT_BRANCH:docs/stack.md"`): Eine Ausnahme, die erst dein Branch einträgt, gilt nicht, und fehlt die Datei dort, gibt es keine. Ist die E2E-Suite rot, gilt das wie ein roter Check, einzige Ausnahme ist ein belegter Altfehler (Abschnitt „E2E-Test schon auf dem Standard-Branch rot“ im Playbook). Änderst du nach ihrem Lauf noch Code, laufen vor dem Push mindestens die betroffenen E2E-Tests erneut, bei gemeinsam genutztem Code die ganze Suite.
    - Rot: Fehler mit den betroffenen Tests beheben, committen, erneut `factory-verify` (höchstens drei Runden). Bleibt es rot: `factory-report failed "<was nicht grün wird und warum>"` und beenden.

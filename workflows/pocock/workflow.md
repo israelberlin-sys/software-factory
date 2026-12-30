@@ -18,8 +18,9 @@ Gilt nur für Issues mit dem zusätzlichen Label `pocock`, und nur für Features
   1. `tickets`: `/to-tickets` ohne Rückfrage; die Zerlegung kommt zur Info ins Spec-Issue
   2. `implement`: `/implement-spec`, lokal auf `factory/<nummer>`, inkl. `/code-review`
   3. `finish`: `factory-verify`, erst dann Push, Pull Request und Meldung `built`
-- **Rückgabe aus der Abnahme oder Änderungswunsch:** `change` (`/implement` mit den Befunden), dann `finish`.
+- **Rückgabe aus Code-Review oder Abnahme, Änderungswunsch:** `change` (`/implement` mit den Befunden), dann `finish`.
 - **Nach Rückfrage, Fehler oder Abbruch:** weiter beim unterbrochenen Schritt.
+- **Code-Review** (nur mit `inspectModel`, eigener Lauf, anderes Modell): nur Code lesen. Blockierende Befunde → zurück in den Bau (max. 2 Runden in Folge).
 - **Abnahme** (eigener Lauf, neuer Agent): Spec, Kriterien der Tickets und Testszenarien im Browser. Bestanden → **Review**, sonst zurück in den Bau (max. 2 Runden).
 
 Sub-Agents kennen das Playbook nicht. Ihre Regeln stehen in `subagents.md`.
