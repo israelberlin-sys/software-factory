@@ -4,10 +4,16 @@
 # Die ganze Ausgabe jedes Checks liegt in /work/verify-<name>.log.
 # Der Runner akzeptiert einen Bau nur, wenn verify.json grün ist und zum gepushten Commit passt.
 #
-#   factory-verify            (im Repo-Ordner aufrufen, ohne uncommittete Änderungen)
+# Ändert der Branch nur Text (Muster `textOnly` in .factory/setup.json auf dem Standard-Branch), läuft nur die
+# Schlüsselsuche. Die übersprungenen Checks stehen dann in verify.json unter `skipped`, der Runner rechnet das nach.
+#
+#   factory-verify               (im Repo-Ordner aufrufen, ohne uncommittete Änderungen)
+#   factory-verify --text-only   prüft nichts, sagt nur per Exit-Code, ob der Branch nur Text ändert (0 = ja)
 set -uo pipefail
 
 WORKDIR="${FACTORY_WORK:-/work}"
+QUERY=""
+if [ "${1:-}" = "--text-only" ]; then QUERY=1; shift; fi
 cd "${1:-$WORKDIR/repo}"
 if [ -n "$(git status --porcelain)" ]; then
   echo "Es gibt uncommittete Änderungen. Erst committen, dann prüfen, dann pushen." >&2
@@ -24,8 +30,24 @@ if ! CHECKS=$(jq -er '.checks | select(type == "object") | to_entries | map(sele
   exit 2
 fi
 
+# Nur Text geändert? Jeder Zweifel (keine Muster, kein Vergleichsstand, leerer Diff, Fehler) heißt nein.
+# --no-renames: Eine Umbenennung von code.ts nach x.md zählt mit beiden Namen. Nur normale Dateien, keine Links.
+text_only() {
+  local base="origin/${FACTORY_DEFAULT_BRANCH:-}" patterns
+  [ -n "${FACTORY_DEFAULT_BRANCH:-}" ] || return 1
+  patterns=$(git show "$base:.factory/setup.json" 2>/dev/null | jq -ec '.textOnly | select(type == "array" and length > 0 and all(.[]; type == "string" and length > 0))' 2>/dev/null) || return 1
+  git diff --no-renames --raw -z "$base...HEAD" 2>/dev/null | jq -eRs --argjson patterns "$patterns" '
+    split("\u0000")[:-1] as $t | [range(0; $t | length; 2) | {mode: $t[.], path: $t[. + 1]}]
+    | length > 0 and all(.[]; (.mode | test("^:(000000|100644|100755) (000000|100644) ")) and (.path as $p | any($patterns[]; . as $re | $p | test($re))))' >/dev/null 2>&1
+}
+TEXT_ONLY=""; if text_only; then TEXT_ONLY=1; fi
+if [ -n "$QUERY" ]; then
+  if [ -n "$TEXT_ONLY" ]; then echo "Der Branch ändert nur Text."; exit 0; fi
+  echo "Der Branch ändert nicht nur Text."; exit 1
+fi
+
 SHA=$(git rev-parse HEAD)
-RESULTS="[]"; FAILED=0
+RESULTS="[]"; SKIPPED="[]"; FAILED=0
 MD="| Check | Befehl | Ergebnis |\n|---|---|---|\n"
 
 record() { # Name, Befehl, Exit-Code, Ausgabe
@@ -78,12 +100,18 @@ BEGIN=$SECONDS; OUT=$(scan_secrets); record secrets "gitleaks git (Commits des B
 
 while IFS=$'\t' read -r NAME CMD; do
   [ -z "$NAME" ] && continue
+  if [ -n "$TEXT_ONLY" ]; then
+    echo "– $NAME: übersprungen, der Branch ändert nur Text"
+    MD+="| $NAME | \`$CMD\` | übersprungen (nur Text geändert) |\n"
+    SKIPPED=$(jq --arg n "$NAME" '. + [$n]' <<<"$SKIPPED")
+    continue
+  fi
   echo "▶ $NAME: $CMD"
   BEGIN=$SECONDS; OUT=$(bash -lc "$CMD" </dev/null 2>&1); record "$NAME" "$CMD" $? "$OUT"
 done <<< "$CHECKS"
 
-jq -n --arg sha "$SHA" --argjson r "$RESULTS" --argjson ok $([ $FAILED -eq 0 ] && echo true || echo false) \
-  '{sha:$sha, ok:$ok, results:$r, at:(now|todate)}' > "$WORKDIR/verify.json"
+jq -n --arg sha "$SHA" --argjson r "$RESULTS" --argjson skipped "$SKIPPED" --argjson ok $([ $FAILED -eq 0 ] && echo true || echo false) \
+  '{sha:$sha, ok:$ok, results:$r, at:(now|todate)} + (if ($skipped | length) > 0 then {skipped:$skipped} else {} end)' > "$WORKDIR/verify.json"
 printf "**Checks auf Commit \`%s\`**\n\n$MD" "${SHA:0:7}" > "$WORKDIR/verify.md"
-echo; [ $FAILED -eq 0 ] && echo "Alle Checks bestanden auf ${SHA:0:7}." || echo "Mindestens ein Check ist fehlgeschlagen."
+echo; [ $FAILED -eq 0 ] && echo "${TEXT_ONLY:+Nur Text geändert, die übrigen Checks entfallen. }Alle Checks bestanden auf ${SHA:0:7}." || echo "Mindestens ein Check ist fehlgeschlagen."
 exit $FAILED

@@ -5,7 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { mkdtempSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync, lstatSync } from "node:fs";
+import { rmSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync, lstatSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -124,9 +124,9 @@ test("Caddy: mit Domain HTTPS, ohne Domain nur HTTP", () => {
 // ---------- factory-verify ----------
 
 const VERIFY = join(import.meta.dirname, "..", "image", "bin", "factory-verify");
-type VerifyOpts = { gitleaks?: string | null; branchFile?: string; hiddenFile?: string; realGitleaks?: string[] };
+type VerifyOpts = { change?: (repo: string) => void; arg?: string; gitleaks?: string | null; branchFile?: string; hiddenFile?: string; realGitleaks?: string[] };
 // Stub statt gitleaks, damit die Tests ohne Installation laufen; null = Werkzeug fehlt
-function verifyRepo(setup: string | null, { gitleaks = "exit 0", branchFile, hiddenFile, realGitleaks }: VerifyOpts = {}) {
+function verifyRepo(setup: string | null, { gitleaks = "exit 0", branchFile, hiddenFile, realGitleaks, change, arg }: VerifyOpts = {}) {
   const work = tmp();
   const repo = join(work, "repo");
   mkdirSync(join(repo, ".factory"), { recursive: true });
@@ -136,6 +136,7 @@ function verifyRepo(setup: string | null, { gitleaks = "exit 0", branchFile, hid
   const commit = () => git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init", "--allow-empty");
   commit();
   git("update-ref", "refs/remotes/origin/main", "HEAD");
+  if (change) { change(repo); git("add", "-A"); commit(); }
   if (branchFile) { writeFileSync(join(repo, branchFile), "x\n"); git("add", "-A"); commit(); }
   if (hiddenFile) {
     writeFileSync(join(repo, ".git", "info", "exclude"), hiddenFile + "\n");
@@ -153,7 +154,7 @@ function verifyRepo(setup: string | null, { gitleaks = "exit 0", branchFile, hid
     if (path.startsWith("/")) symlinkSync(path, join(bin, tool));
   }
   if (gitleaks !== null && !realGitleaks) writeFileSync(join(bin, "gitleaks"), `#!/bin/bash\necho "$@" > "${work}/gitleaks.args"\n${gitleaks}\n`, { mode: 0o755 });
-  const r = spawnSync("bash", [VERIFY], { env: { ...process.env, PATH: bin, FACTORY_WORK: work, FACTORY_DEFAULT_BRANCH: "main" }, encoding: "utf8" });
+  const r = spawnSync("bash", [VERIFY, ...(arg ? [arg] : [])], { env: { ...process.env, PATH: bin, FACTORY_WORK: work, FACTORY_DEFAULT_BRANCH: "main" }, encoding: "utf8" });
   let verify: any = null;
   try { verify = JSON.parse(readFileSync(join(work, "verify.json"), "utf8")); } catch {}
   let args = "";
@@ -215,6 +216,45 @@ test("factory-verify: Fund, Scanfehler, fehlendes gitleaks und geänderte Ausnah
     assert.equal(r.code, 1, name);
     assert.equal(r.verify.ok, false, name);
     assert.notEqual(r.verify.results[0].exit, 0, name);
+  }
+});
+
+const TEXT = '{"checks": {"lint": "true", "test": "exit 3"}, "textOnly": ["\\\\.md$"]}';
+const schreib = (...namen: string[]) => (repo: string) => { for (const n of namen) writeFileSync(join(repo, n), "neu\n"); };
+
+test("factory-verify: ändert der Branch nur Text, läuft nur die Schlüsselsuche", () => {
+  const r = verifyRepo(TEXT, { change: schreib("a.md", "Größe mit Leerzeichen.md") });
+  assert.equal(r.code, 0, r.output);
+  assert.deepEqual(r.verify.results.map((x: any) => x.name), ["secrets"]);
+  assert.deepEqual(r.verify.skipped, ["lint", "test"]);
+  assert.match(readFileSync(join(r.work, "verify.md"), "utf8"), /test .*übersprungen/);
+  assert.equal(verifyRepo(TEXT, { change: schreib("a.md"), gitleaks: "exit 1" }).code, 1); // ein Fund bleibt rot
+  const frage = verifyRepo(TEXT, { change: schreib("a.md"), arg: "--text-only" });
+  assert.equal(frage.code, 0);
+  assert.equal(frage.verify, null);
+  assert.equal(verifyRepo(TEXT, { change: schreib("a.ts"), arg: "--text-only" }).code, 1);
+});
+
+test("factory-verify: im Zweifel läuft alles", () => {
+  const mit = (textOnly: unknown) => JSON.stringify({ checks: { test: "exit 3" }, ...(textOnly === undefined ? {} : { textOnly }) });
+  const cases: [string, string, VerifyOpts["change"]][] = [
+    ["Code dabei", TEXT, schreib("a.md", "b.ts")],
+    ["nichts geändert", TEXT, undefined],
+    ["Code nach Text umbenannt", TEXT, (d) => { execFileSync("git", ["-C", d, "mv", ".factory/setup.json", "x.md"]); mkdirSync(join(d, ".factory"), { recursive: true }); writeFileSync(join(d, ".factory/setup.json"), mit(undefined)); }],
+    ["Link statt Datei", TEXT, (d) => symlinkSync("/etc/hosts", join(d, "a.md"))],
+    ["ausführbar", TEXT, (d) => writeFileSync(join(d, "a.md"), "x", { mode: 0o755 })],
+    ["Muster erst im Branch", mit(undefined), (d) => { writeFileSync(join(d, ".factory/setup.json"), mit([".*"])); }],
+    ["keine Muster", mit(undefined), schreib("a.md")],
+    ["leere Liste", mit([]), schreib("a.md")],
+    ["leeres Muster", mit([""]), schreib("a.md")],
+    ["kein Text als Muster", mit("md"), schreib("a.md")],
+    ["kaputtes Muster", mit(["("]), schreib("a.md")],
+  ];
+  for (const [name, setup, change] of cases) {
+    const r = verifyRepo(setup, { change });
+    assert.equal(r.code, 1, name + r.output);
+    assert.equal(r.verify.skipped, undefined, name);
+    assert.equal(r.verify.results.at(-1).exit, 3, name);
   }
 });
 
@@ -390,6 +430,7 @@ let compareErrors = 0; // so viele Vergleiche scheitern
 let prInfo: any = {};
 let mergedPr = false;
 let baseChecks: Record<string, string> = { test: "npm test" };
+let textOnly: unknown;
 let workflows = false;
 let checkRuns: any[] = [];
 let parents: string[] = [];
@@ -422,7 +463,7 @@ let viewed: any = null; // Stand des Issues beim Nachladen, sonst wie in der Lis
     const path = String(cmd[2]);
     if (cmd[1] === "api" && path === "repos/a/b") out = JSON.stringify({ default_branch: "main" });
     if (cmd[1] === "api" && path.includes("/contents/.factory/setup.json"))
-      out = JSON.stringify({ content: Buffer.from(JSON.stringify({ protected: protectedPaths, checks: baseChecks })).toString("base64") });
+      out = JSON.stringify({ content: Buffer.from(JSON.stringify({ protected: protectedPaths, checks: baseChecks, textOnly })).toString("base64") });
     if (cmd[1] === "api" && path.includes("/compare/")) out = JSON.stringify({ files: changed, behind_by: behindBy });
     if (cmd[0] === "gh" && cmd[1] === "pr" && cmd[2] === "diff") out = "src/app/page.tsx\n";
     if (cmd[0] === "docker" && cmd[1] === "ps" && cmd.includes("label=software-factory=1") && exited) out = "sf-a-b-7\n";
@@ -436,7 +477,7 @@ let viewed: any = null; // Stand des Issues beim Nachladen, sonst wie in der Lis
   },
 };
 
-async function finishRun(phase: "check" | "build" | "inspect" | "accept", files: Record<string, string>, exitCode = 0, reason?: string, workflow?: string, specBody = "B", config = cfg(), mode = "new", sha?: string) {
+async function finishRun(phase: "check" | "build" | "inspect" | "accept", files: Record<string, string>, exitCode = 0, reason?: string, workflow?: string, specBody = "B", config = cfg(), mode = "new", sha?: string, light?: boolean) {
   if (workflow) pinWorkflow(config, "a/b", { ...issue([]), body: specBody, labels: [{ name: workflow }] });
   const dir = join(config.dataDir, "jobs", "a__b__7");
   mkdirSync(dir, { recursive: true });
@@ -444,7 +485,7 @@ async function finishRun(phase: "check" | "build" | "inspect" | "accept", files:
   calls.length = 0;
   const vorher = viewed;
   viewed ??= { state: "OPEN", ...labeled("factory", `factory:${{ check: "checking", build: "working", inspect: "inspecting", accept: "accepting" }[phase]}`) };
-  try { await finish(config, { name: "sf-a-b-7", repo: "a/b", issue: 7, phase, mode, workflow, sha, running: false,
+  try { await finish(config, { name: "sf-a-b-7", repo: "a/b", issue: 7, phase, mode, workflow, sha, light, running: false,
     startedAt: "2026-11-11T10:00:00Z", finishedAt: "2026-11-11T10:05:00Z", exitCode }, reason); } finally { viewed = vorher; }
   const metric = JSON.parse(readFileSync(join(config.dataDir, "metrics.jsonl"), "utf8").trim().split("\n").pop()!);
   const failedComment = calls.find((x) => x.cmd[1] === "issue" && x.cmd[2] === "comment")?.stdin ?? "";
@@ -1235,7 +1276,7 @@ const runde = (c: Config, comments: any[] = [FERTIG], ...labels: string[]) => st
 async function autoTest(f: () => Promise<void>) {
   baseSha = "main111";
   try { await mitPr(f); } finally {
-    baseSha = ""; headSha = "abc1234"; mergeable = "MERGEABLE"; behindBy = 0; prInfo = {}; mergedPr = false; baseChecks = { test: "npm test" };
+    baseSha = ""; headSha = "abc1234"; mergeable = "MERGEABLE"; behindBy = 0; prInfo = {}; mergedPr = false; baseChecks = { test: "npm test" }; textOnly = undefined;
     workflows = false; checkRuns = []; parents = []; mergeError = ""; updateError = ""; changed = [];
   }
 }
@@ -1359,6 +1400,91 @@ test("Auto-Merge: heikle Pfade, zu viele Dateien und fehlende Pflicht-Checks ent
   changed = [];
   baseChecks = { lint: "x" };
   assert.match((await runde(await abgenommen())).comment, /test/);
+}));
+
+test("Bau: übersprungene Checks zählen nur, wenn der Branch laut Runner wirklich nur Text ändert", () => autoTest(async () => {
+  const bau = async () => (await finishRun("build", { ...GRUEN, "verify.json": JSON.stringify({ ok: true, sha: headSha, results: [{ name: "secrets", exit: 0 }], skipped: ["test"] }) })).metric.status;
+  textOnly = ["\\.md$"];
+  changed = [{ filename: "README.md" }];
+  assert.equal(await bau(), "accepting");
+  for (const files of [[{ filename: "README.md" }, { filename: "a.ts" }], [{ filename: "a.md", previous_filename: "a.ts" }], [], Array.from({ length: 300 }, (_, i) => ({ filename: `${i}.md` }))]) {
+    changed = files;
+    assert.equal(await bau(), "failed", JSON.stringify(files).slice(0, 80));
+  }
+  changed = [{ filename: "README.md" }];
+  for (const wert of [undefined, [], [""], ["("], ".*"]) { textOnly = wert; assert.equal(await bau(), "failed", String(wert)); }
+}));
+
+test("Auto-Merge: bei reinem Text dürfen Pflicht-Checks fehlen, sonst nicht", () => autoTest(async () => {
+  const nurText = { results: [{ name: "secrets", exit: 0 }], skipped: ["test"] };
+  textOnly = ["\\.md$"]; changed = [{ filename: "README.md" }];
+  const c = await abgenommen();
+  await runde(c);
+  await geprueft(c, true, headSha, undefined, nurText);
+  assert.equal(mergeStand(c).verified, headSha);
+  parents = ["main111", "abc1234"];
+  assert.match((await runde(c)).comment, /nur Text geändert: Schlüsselsuche grün/);
+  assert.ok(gemergt());
+  mergedPr = false;
+  // ein Pflicht-Check, der weder lief noch als übersprungen gemeldet ist
+  const d = await abgenommen();
+  await runde(d);
+  await geprueft(d, true, headSha, undefined, { ...nurText, skipped: ["lint"] });
+  assert.match(mergeStand(d).problem, /test/);
+  // Code: Was der Container behauptet, reicht nicht
+  changed = [{ filename: "a.ts" }];
+  const e = await abgenommen({ autoMerge: { "a/b": { on: true } } });
+  await runde(e);
+  await geprueft(e, true, headSha, undefined, nurText);
+  assert.equal(mergeStand(e).verified, undefined);
+  assert.match(mergeStand(e).problem, /übersprungen/);
+}));
+
+test("Abnahme ohne Prüfkette: nur wenn der Bau hier grün war und der Runner sicher selbst prüft und mergt", () => autoTest(async () => {
+  const abnahme = async (vorher: (c: Config) => void = () => {}, extra: any = {}, ...labels: string[]) => {
+    const c = cfg({ ...AUTO, ...extra } as any);
+    await start(c, "approved", "B");
+    await finishRun("build", GRUEN, 0, undefined, undefined, "B", c);
+    await inspected(c, PASSED);
+    vorher(c);
+    const r = await start(c, "accepting", "B", [GEBAUT, GEPRUEFT], ...labels);
+    assert.match(r.run!, /PHASE=accept/);
+    const light = /sf\.light=1/.test(r.run!);
+    assert.equal(/`factory-verify` entfällt in dieser Abnahme/.test(auftrag(c)), light);
+    return light;
+  };
+  changed = [{ filename: "src/a.ts" }];
+  assert.equal(await abnahme(), true);
+  assert.equal(await abnahme(undefined, {}, "manuell"), false);
+  assert.equal(await abnahme(undefined, { autoMerge: undefined }), false);
+  assert.equal(await abnahme(undefined, { autoMerge: { "a/b": { on: true, manual: "^x" } } }), false);
+  const stand = (c: Config) => join(c.dataDir, "state", "a__b__7.built.json");
+  assert.equal(await abnahme((c) => rmSync(stand(c))), false);
+  assert.equal(await abnahme((c) => writeFileSync(stand(c), '{"sha":"alt0000"}')), false);
+  assert.equal(await abnahme(() => { compareErrors = 1; }), false);
+  compareErrors = 0;
+  workflows = true;
+  assert.equal(await abnahme(), false);
+  workflows = false; baseChecks = { lint: "x" };
+  assert.equal(await abnahme(), false);
+  baseChecks = { test: "x" }; changed = [{ filename: "CLAUDE.md" }];
+  assert.equal(await abnahme(), false);
+  changed = [{ filename: "src/a.ts" }]; protectedPaths = ["^src/"];
+  // Den Bau nimmt der Runner dann schon nicht an, hier zählt nur die Abnahme
+  try { const c = cfg(AUTO as any); await inspected(c, PASSED); mkdirSync(join(c.dataDir, "state"), { recursive: true });
+    writeFileSync(stand(c), JSON.stringify({ sha: headSha })); writeFileSync(join(c.dataDir, "state", "a__b__7.inspect.json"), JSON.stringify({ passed: headSha }));
+    assert.doesNotMatch((await start(c, "accepting", "B", [GEBAUT, GEPRUEFT])).run!, /sf\.light/);
+  } finally { protectedPaths = undefined; }
+}));
+
+test("Abnahme ohne Prüfkette: mergt am Ende doch der Mensch, sagt es ihm der Hinweis", () => autoTest(async () => {
+  const c = cfg(AUTO as any);
+  await start(c, "accepting", "B", [GEBAUT]);
+  await inspected(c, PASSED);
+  await finishRun("accept", { "status.json": '{"status":"review"}', "claude.jsonl": result() }, 0, undefined, undefined, "B", c, "new", headSha, true);
+  assert.deepEqual(mergeStand(c), { approved: headSha, light: true });
+  prInfo = { isDraft: true };
+  assert.match((await runde(c)).comment, /lief auf dem abgenommenen Stand bisher nur im Bau/);
 }));
 
 test("Auto-Merge: rot wird einmal wiederholt, dann entscheidet der Mensch, ohne Zugangsdaten im Kommentar", () => autoTest(async () => {

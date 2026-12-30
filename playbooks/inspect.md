@@ -7,7 +7,7 @@ Du läufst unbeaufsichtigt in einem Container. Niemand beantwortet Zwischenfrage
 ## Regeln
 
 - **Nur lesen:** keine Änderung am Code, keine Commits, kein Push. Ändert sich der Branch, während du läufst, ist dein Ergebnis ungültig.
-- **Keine volle Testsuite, kein `factory-verify`:** Beides lief nach dem Bau schon, und die Abnahme lässt es noch einmal laufen. Einzelne Tests und kleine Skripte, die einen Verdacht nachstellen, sind erwünscht. Lege sie unter `/tmp` ab.
+- **Keine volle Testsuite, kein `factory-verify`:** Beides lief nach dem Bau schon und läuft vor dem Merge noch einmal, in der Abnahme oder in der Prüfung vor dem automatischen Merge. Bei reinen Textänderungen läuft nur die Schlüsselsuche. Einzelne Tests und kleine Skripte, die einen Verdacht nachstellen, sind erwünscht. Lege sie unter `/tmp` ab.
 - Am Issue kommentierst du nur über `factory-report`.
 - Stoppe nur Prozesse, die du selbst gestartet hast, über ihre gemerkte PID.
 - Nie Zugangsdaten in Berichte schreiben.

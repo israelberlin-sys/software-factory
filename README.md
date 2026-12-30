@@ -103,7 +103,11 @@ Die Factory liest `.factory/setup.json` im Ziel-Repo:
 }
 ```
 
-`/factory-init` legt sie passend zum Stack an. Braucht dein Stack eine andere Laufzeit als Node oder Python, ergänzt `/factory-init` eine `.factory/Dockerfile`, die auf dem Factory-Image aufbaut.
+`/factory-init` legt sie passend zum Stack an.
+
+**Reine Textänderungen abkürzen (optional):** Mit `"textOnly": ["^docs/.*\\.md$", "^[^/]+\\.md$"]` überspringt `factory-verify` alle Checks bis auf die Schlüsselsuche, wenn **jede** geänderte Datei zu einem der Muster (reguläre Ausdrücke) passt. Es zählt nur der Stand auf dem Standard-Branch, der Runner rechnet es nach. Trag nur Dateien ein, die weder Tests noch Build lesen, und halte die Muster einfach, zwei Werkzeuge werten sie aus. Texte in der Oberfläche (z. B. in `.tsx`) sind Code. Ohne Eintrag läuft immer alles.
+
+Braucht dein Stack eine andere Laufzeit als Node oder Python, ergänzt `/factory-init` eine `.factory/Dockerfile`, die auf dem Factory-Image aufbaut.
 
 ## Claude-Abo: was ist erlaubt?
 
