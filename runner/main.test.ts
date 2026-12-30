@@ -981,6 +981,7 @@ test("Code-Review: ein leerer Commit ist eine Störung, kein Weg in die Abnahme"
 }));
 
 test("Letzte Runde: eine weitere Rückgabe nimmt der Runner nicht an", async () => {
+  setFactoryLogin("bot");
   for (const phase of ["inspect", "accept"] as const) {
     const rück = (id: string) => k(id, `<!-- software-factory:rework:${phase} -->`);
     for (const [anzahl, erwartet] of [[2, "working"], [3, "failed"]] as const) {
@@ -992,6 +993,16 @@ test("Letzte Runde: eine weitere Rückgabe nimmt der Runner nicht an", async () 
       } finally { viewed = null; }
     }
   }
+});
+
+test("Letzte Runde bei pocock: der nächste Bau setzt die Befunde mit /implement um", async () => {
+  setFactoryLogin("bot");
+  setContainerUid(-1);
+  const c = cfg({ ...INSPECT, workflow: "pocock" }), dir = join(c.dataDir, "jobs", "a__b__7");
+  pin(c, "B", "factory:new");
+  viewed = { state: "OPEN", ...labeled("factory", "factory:working"), comments: ["1", "2", "3"].map((id) => k(id, "<!-- software-factory:rework:inspect -->")) };
+  try { await finishRun("inspect", { "status.json": '{"status":"working"}', "claude.jsonl": result(), "pocock-step": "finish" }, 0, undefined, "pocock", "B", c, "new", headSha); } finally { viewed = null; }
+  assert.equal(readFileSync(join(dir, "pocock-step"), "utf8"), "change");
 });
 
 test("Code-Review: eine neue Prüfung verwirft den alten Nachweis", async () => {

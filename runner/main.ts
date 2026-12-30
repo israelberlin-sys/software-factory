@@ -652,6 +652,7 @@ async function finish(cfg: Config, c: Container, reason?: string) {
     if (reworksSinceApproval(issue, c.phase) > cfg.maxReworks) {
       problem = `${PHASE_NAME[c.phase]}: Nach der letzten Runde ist keine Rückgabe mehr möglich. Die Befunde stehen im Kommentar darüber.`;
       retryPhase = "build";
+      if ((c.workflow ?? cfg.workflow) === "pocock") writeJobFile(join(dir, "pocock-step"), "change");
     }
   }
   const workflow = c.workflow ?? cfg.workflow;
