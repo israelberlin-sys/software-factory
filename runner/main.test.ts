@@ -5,7 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { mkdtempSync, mkdirSync, readFileSync, symlinkSync, writeFileSync, lstatSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync, lstatSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -21,6 +21,8 @@ const cfg = (extra: Partial<Config> = {}): Config => ({
 });
 const c = (login: string, body: string) => ({ author: { login }, body, createdAt: "2026-11-11T10:00:00Z" });
 const issue = (comments: any[]) => ({ number: 7, title: "T", body: "B", url: "u", labels: [], comments });
+
+process.env.FACTORY_RETRY_MS = "1"; // Pausen zwischen Wiederholungen
 
 // ---------- Dateien aus dem Job-Ordner ----------
 
@@ -166,6 +168,9 @@ test("factory-verify: grün nur, wenn alle Checks bestehen", () => {
   const bad = verifyRepo('{"checks": {"lint": "true", "test": "exit 3"}}');
   assert.equal(bad.code, 1);
   assert.equal(bad.verify.ok, false);
+  assert.deepEqual(bad.verify.results.map((r: any) => r.exit), [0, 0, 3]);
+  const langsam = verifyRepo('{"checks": {"test": "sleep 1.2"}}').verify.results[1];
+  assert.ok(langsam.seconds >= 1 && langsam.seconds <= 10, String(langsam.seconds));
 });
 
 test("factory-verify: ganze Ausgabe je Check im Log, der Pfad steht bei Rot dabei", () => {
@@ -364,14 +369,17 @@ let changed: { filename: string; previous_filename?: string }[] = [];
 let setupError = "";
 let openIssues: any[] = [];
 let labelError = "";
+let refError = "";
+let openPr = false;
+let viewed: any = null; // Stand des Issues beim Nachladen, sonst wie in der Liste
 (globalThis as any).Bun = {
   spawn(cmd: string[], opts: any) {
     const call: Call = { cmd, stdin: "" };
     calls.push(call);
     let out = "";
-    if (cmd[0] === "gh" && cmd[1] === "issue" && cmd[2] === "view") out = JSON.stringify(issue([]));
+    if (cmd[0] === "gh" && cmd[1] === "issue" && cmd[2] === "view") out = JSON.stringify(viewed ?? (openIssues[0] ? { state: "OPEN", ...openIssues[0] } : issue([])));
     if (cmd[0] === "gh" && cmd[1] === "issue" && cmd[2] === "list") out = JSON.stringify(cmd.includes("open") ? openIssues : []);
-    if (cmd[0] === "gh" && cmd[1] === "pr" && cmd[2] === "list") out = "[]";
+    if (cmd[0] === "gh" && cmd[1] === "pr" && cmd[2] === "list") out = openPr && cmd.includes("open") ? '[{"number":1,"url":"https://x/pull/1","state":"OPEN"}]' : "[]";
     if (cmd[0] === "gh" && cmd[1] === "api" && String(cmd[2]).includes("/git/ref/heads/")) out = headSha + "\n";
     const path = String(cmd[2]);
     if (cmd[1] === "api" && path === "repos/a/b") out = JSON.stringify({ default_branch: "main" });
@@ -379,7 +387,7 @@ let labelError = "";
       out = JSON.stringify({ content: Buffer.from(JSON.stringify({ protected: protectedPaths })).toString("base64") });
     if (cmd[1] === "api" && path.includes("/compare/")) out = JSON.stringify({ files: changed });
     if (cmd[0] === "gh" && cmd[1] === "pr" && cmd[2] === "diff") out = "src/app/page.tsx\n";
-    const err = path.includes("/contents/.factory/setup.json") ? setupError : cmd[1] === "issue" && cmd[2] === "edit" ? labelError : "";
+    const err = path.includes("/git/ref/heads/factory/") ? refError : path.includes("/contents/.factory/setup.json") ? setupError : cmd[1] === "issue" && cmd[2] === "edit" ? labelError : "";
     return {
       stdout: new Blob([out]).stream(), stderr: new Blob([err]).stream(), kill() {},
       exited: (async () => { if (opts.stdin instanceof Blob) call.stdin = await opts.stdin.text(); return err ? 1 : 0; })(),
@@ -387,16 +395,15 @@ let labelError = "";
   },
 };
 
-async function finishRun(phase: "check" | "build" | "accept", files: Record<string, string>, exitCode = 0, reason?: string, workflow?: string, specBody = "B") {
-  const config = cfg();
+async function finishRun(phase: "check" | "build" | "accept", files: Record<string, string>, exitCode = 0, reason?: string, workflow?: string, specBody = "B", config = cfg(), mode = "new") {
   if (workflow) pinWorkflow(config, "a/b", { ...issue([]), body: specBody, labels: [{ name: workflow }] });
   const dir = join(config.dataDir, "jobs", "a__b__7");
   mkdirSync(dir, { recursive: true });
   for (const [f, content] of Object.entries(files)) writeFileSync(join(dir, f), content);
   calls.length = 0;
-  await finish(config, { name: "sf-a-b-7", repo: "a/b", issue: 7, phase, mode: "new", workflow, running: false,
+  await finish(config, { name: "sf-a-b-7", repo: "a/b", issue: 7, phase, mode, workflow, running: false,
     startedAt: "2026-11-11T10:00:00Z", finishedAt: "2026-11-11T10:05:00Z", exitCode }, reason);
-  const metric = JSON.parse(readFileSync(join(config.dataDir, "metrics.jsonl"), "utf8").trim());
+  const metric = JSON.parse(readFileSync(join(config.dataDir, "metrics.jsonl"), "utf8").trim().split("\n").pop()!);
   const failedComment = calls.find((x) => x.cmd[1] === "issue" && x.cmd[2] === "comment")?.stdin ?? "";
   return { metric, failedComment, dir };
 }
@@ -620,6 +627,134 @@ test("Runner: geänderte Spec zwischen Prüfung und Bau startet nicht, ein Komme
   assert.match((await start(s, "approved", "neu")).run!, /WORKFLOW=starter-kit/);
 });
 
+// ---------- Kommentare während eines Laufs ----------
+
+const k = (id: string, body: string) => ({ id, author: { login: "bot" }, body, createdAt: "2026-11-11T10:00:00Z" });
+const FREI = k("1", "<!-- software-factory:approved:check -->"), GEBAUT = k("3", "<!-- software-factory:accepting:build -->"), FERTIG = k("5", "<!-- software-factory:review:accept -->");
+const auftrag = (c: Config) => readFileSync(join(c.dataDir, "jobs", "a__b__7", "prompt.md"), "utf8");
+async function mitPr<T>(f: () => Promise<T>) { openPr = true; try { return await f(); } finally { openPr = false; } }
+
+test("Kommentar während der Abnahme wird danach genau einmal zum Änderungswunsch", () => mitPr(async () => {
+  const c = cfg();
+  assert.match((await start(c, "accepting", "B", [FREI, GEBAUT])).run!, /PHASE=accept/);
+  await finishRun("accept", { "status.json": '{"status":"review"}', "claude.jsonl": result() }, 0, undefined, undefined, "B", c);
+  const verlauf = [FREI, GEBAUT, k("4", "Bitte blau statt rot"), FERTIG];
+  assert.match((await start(c, "review", "B", verlauf)).run!, /sf\.mode=change-request .*PHASE=build/);
+  assert.match(auftrag(c), /NEU\nBitte blau statt rot/);
+  assert.equal((await start(c, "review", "B", verlauf)).run, undefined);
+}));
+
+test("Kommentar während des Baus geht vor der Abnahme zurück in den Bau", () => mitPr(async () => {
+  const c = cfg();
+  await start(c, "approved", "B", [FREI]);
+  const verlauf = [FREI, k("2", "Bitte blau statt rot"), GEBAUT];
+  assert.match((await start(c, "accepting", "B", verlauf)).run!, /sf\.mode=change-request .*PHASE=build/);
+  assert.match((await start(c, "accepting", "B", verlauf)).run!, /PHASE=accept/);
+}));
+
+test("Ohne gemerkte Kommentare (Issue aus der Zeit davor) gilt die alte Regel", () => mitPr(async () => {
+  assert.equal((await start(cfg(), "review", "B", [k("4", "alt"), FERTIG])).run, undefined);
+  assert.match((await start(cfg(), "review", "B", [FERTIG, k("6", "neu")])).run!, /sf\.mode=change-request/);
+}));
+
+test("Der Lauf startet mit dem frisch geladenen Issue, nicht mit der Liste", async () => {
+  const c = cfg(), basis = { ...labeled("factory", "factory:approved"), body: "B", state: "OPEN" };
+  try {
+    viewed = { ...basis, comments: [FREI, k("2", "Nachtrag")] };
+    await start(c, "approved", "B", [FREI]);
+    assert.match(auftrag(c), /Nachtrag/);
+    for (const anders of [{ ...basis, state: "CLOSED" }, { ...basis, labels: [{ name: "factory:approved" }] }]) {
+      viewed = { ...anders, comments: [] };
+      assert.equal((await start(cfg(), "approved", "B", [FREI])).run, undefined);
+    }
+  } finally { viewed = null; }
+});
+
+// ---------- Abgebrochene Läufe ----------
+
+const RUECKGABE = k("4", "<!-- software-factory:rework:accept -->");
+for (const [phase, stage, mode, comments] of [
+  ["check", "checking", "new", []],
+  ["build", "working", "rework", [RUECKGABE]],
+  ["build", "working", "change-request", [FERTIG, k("6", "blau")]],
+  ["accept", "accepting", "new", [GEBAUT]],
+] as const) {
+  test(`Von außen beendet (${phase}, ${mode}): genau ein Neustart, dann entscheidet der Mensch`, () => mitPr(async () => {
+    const c = cfg();
+    const eins = await finishRun(phase, {}, 143, undefined, undefined, "B", c, mode);
+    assert.equal(eins.failedComment, "");
+    assert.equal(eins.metric.status, "aborted");
+    const neu = await start(c, stage, "B", [...comments]);
+    assert.match(neu.run!, new RegExp(`PHASE=${phase}`));
+    if (phase === "build") assert.match(neu.run!, new RegExp(`sf\\.mode=${mode} `));
+    assert.match(auftrag(c), /vorige Lauf wurde beendet/);
+    const zwei = await finishRun(phase, {}, 143, undefined, undefined, "B", c, mode);
+    assert.equal(zwei.metric.status, "failed");
+    assert.match(zwei.failedComment, /kein Ergebnis/);
+  }));
+}
+
+test("Zeitlimit, Speicherabbruch und gemeldetes Ergebnis lösen keinen Neustart aus", async () => {
+  assert.equal((await finishRun("build", {}, 143, "Zeitlimit überschritten.")).metric.status, "failed");
+  assert.equal((await finishRun("build", {}, 137)).metric.status, "failed");
+  assert.equal((await finishRun("build", { "status.json": '{"status":"failed"}' }, 143)).metric.status, "failed");
+});
+
+test("Ein Lauf ohne Ergebnis hinterlässt seine letzten Befehle, ohne Zugangsdaten", async () => {
+  const c = cfg(), zeile = (command: string) => JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", name: "Bash", input: { command } }] } });
+  await finishRun("accept", { "claude.jsonl": [zeile("ls"), zeile("GH_TOKEN=geheim kill -- -1"), '{"halbe Zei'].join("\n") }, 143, undefined, undefined, "B", c);
+  const datei = readdirSync(join(c.dataDir, "runs"))[0];
+  assert.deepEqual(JSON.parse(readFileSync(join(c.dataDir, "runs", datei), "utf8")).lastCommands, ["ls", "GH_TOKEN=[entfernt] kill -- -1"]);
+});
+
+test("Branch-Abfrage: nur 404 heißt fehlt, eine Störung wird wiederholt und benannt", async () => {
+  const files = { "status.json": '{"status":"accepting"}', "verify.json": JSON.stringify({ sha: headSha, ok: true, results: [{ name: "lint", exit: 0 }] }), "claude.jsonl": result() };
+  const abfragen = () => calls.filter((x) => String(x.cmd[2]).includes("/git/ref/heads/factory/")).length;
+  try {
+    refError = "gh: Not Found (HTTP 404)";
+    assert.match((await finishRun("build", files)).failedComment, /wurde nicht gepusht/);
+    assert.equal(abfragen(), 1);
+    refError = "error connecting to api.github.com";
+    const r = await finishRun("build", files);
+    assert.match(r.failedComment, /GitHub/);
+    assert.doesNotMatch(r.failedComment, /nicht gepusht/);
+    assert.equal(abfragen(), 3);
+  } finally { refError = ""; }
+});
+
+test("Zahl der Browser-Worker und Dauer je Check", async () => {
+  assert.match((await start(cfg({ e2eWorkers: 2 }), "approved", "B")).run!, /E2E_WORKERS=2/);
+  assert.doesNotMatch((await start(cfg(), "approved", "B")).run!, /E2E_WORKERS/);
+  const verify = JSON.stringify({ sha: headSha, ok: true, results: [{ name: "e2e", exit: 0, seconds: 61, tail: "x" }] });
+  const r = await finishRun("build", { "status.json": '{"status":"accepting"}', "verify.json": verify, "claude.jsonl": result() });
+  assert.deepEqual(r.metric.checks, [{ name: "e2e", exit: 0, seconds: 61 }]);
+});
+
+test("Der Auftrag steht nicht in der Befehlszeile von claude", () => {
+  const image = join(import.meta.dirname, "..", "image");
+  assert.doesNotMatch(readFileSync(join(image, "entrypoint.sh"), "utf8"), /claude -p "/);
+  assert.doesNotMatch(readFileSync(join(image, "pocock-build.sh"), "utf8"), /claude -p "/);
+});
+
+test("gh im Container: eigene Kommentare am Issue nur über factory-report", () => {
+  const bin = tmp(), echt = join(bin, "echt");
+  writeFileSync(echt, '#!/bin/sh\necho "echt $*"\n', { mode: 0o755 });
+  const gh = (args: string[], env = {}) => spawnSync("bash", [join(import.meta.dirname, "..", "image", "bin", "gh"), ...args], { encoding: "utf8", env: { ...process.env, FACTORY_GH: echt, ISSUE: "7", REPO: "a/b", ...env } });
+  const nein = [
+    ["issue", "comment", "7", "-R", "a/b", "--body", "x"], ["issue", "comment", "-R", "a/b", "7", "-b", "x"], ["-R", "a/b", "issue", "comment", "#7"],
+    ["issue", "comment", "https://github.com/a/b/issues/7", "-b", "x"], ["issue", "close", "7", "--comment", "x"], ["issue", "close", "7", "-cx"],
+    ["api", "repos/a/b/issues/7/comments", "-f", "body=x"], ["api", "-X", "POST", "/repos/a/b/issues/7/comments", "--input", "-"],
+  ];
+  for (const a of nein) {
+    const r = gh(a);
+    assert.equal(r.status, 1, a.join(" "));
+    assert.match(r.stderr, /factory-report/);
+  }
+  const ja = [["issue", "comment", "8", "-b", "x"], ["issue", "view", "7", "--comments"], ["pr", "comment", "7", "-b", "x"], ["api", "repos/a/b/issues/7/comments"], ["api", "repos/a/b/issues/7/comments", "--paginate", "--jq", ".[].body"], ["issue", "create", "--body", "issue comment 7"]];
+  for (const a of ja) assert.equal(gh(a).stdout, `echt ${a.join(" ")}\n`);
+  assert.equal(gh(nein[0], { FACTORY_COMMENT: "1" }).status, 0);
+});
+
 // ---------- Bau im Workflow pocock (claude, gh und factory-report simuliert) ----------
 
 const POCOCK = join(import.meta.dirname, "..", "image", "pocock-build.sh");
@@ -633,7 +768,7 @@ function simulierteProgramme() {
   const script = (name: string, body: string) => writeFileSync(join(bin, name), "#!/usr/bin/env bash\n" + body, { mode: 0o755 });
   script("factory-report", `echo "report $1" >> "$FACTORY_WORK/log"; printf '{"status":"%s"}' "$1" > "$FACTORY_WORK/status.json"\n`);
   script("gh", `if [[ "$*" == *nodes* ]]; then [ "$OPEN" = fehler ] && exit 1; echo "$OPEN"; elif [ "$2" = view ]; then echo "$SUBS"; else echo "comment" >> "$FACTORY_WORK/log"; cat > "$FACTORY_WORK/comment"; fi\n`);
-  script("claude", `step=$(cat "$FACTORY_WORK/pocock-step"); printf '%s' "$2" > "$FACTORY_WORK/prompt-$step"
+  script("claude", `step=$(cat "$FACTORY_WORK/pocock-step"); cat > "$FACTORY_WORK/prompt-$step"
 echo "claude $step" >> "$FACTORY_WORK/log"
 echo '{"type":"result","num_turns":2,"duration_ms":1000,"total_cost_usd":0.5,"result":"'$step'"}'
 report() { factory-report "$@"; }

@@ -50,14 +50,15 @@ run_step() {
 
 $(cat "$WORK/prompt.md")"
   # Matts Skills sind Nutzer-Skills; die eingebauten gleichen Namens (code-review) sind hier abgeschaltet
-  claude -p "$prompt" \
+  # Über stdin, damit der Auftrag nicht in der Befehlszeile steht (siehe entrypoint.sh)
+  claude -p \
     --append-system-prompt-file "$PLAYBOOK" \
     --add-dir "$ROOT/workflows" \
     --settings '{"disableBundledSkills":true}' \
     --model "$MODEL" \
     --dangerously-skip-permissions \
     --output-format stream-json --verbose \
-    >> "$WORK/claude.jsonl" 2>> "$WORK/claude.err" < /dev/null
+    >> "$WORK/claude.jsonl" 2>> "$WORK/claude.err" < <(printf '%s' "$prompt")
   CODE=$?
   [ $CODE -eq 0 ] || return 1
   reported_end && return 1
@@ -86,7 +87,7 @@ tickets() {
   # Mit Marker, damit spätere Läufe die Zerlegung nicht für eine Aussage des Menschen halten
   if [ -s "$WORK/zerlegung.md" ]; then
     { echo "<!-- software-factory:tickets:build -->"; echo "### 🧩 Zerlegung in Tickets"; echo; cat "$WORK/zerlegung.md"; } \
-      | gh issue comment "$ISSUE" -R "$REPO" --body-file - >/dev/null || log "Zerlegung konnte nicht kommentiert werden"
+      | FACTORY_COMMENT=1 gh issue comment "$ISSUE" -R "$REPO" --body-file - >/dev/null || log "Zerlegung konnte nicht kommentiert werden"
   fi
 }
 

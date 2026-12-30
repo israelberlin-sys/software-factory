@@ -46,7 +46,7 @@ const finished = [...tasks.values()].filter((rs) => rs.some((r) => r.status === 
 const taskSeconds = finished.map((rs) => sum(rs.map((r) => r.seconds ?? 0)));
 
 // Abnahme: beim ersten Versuch bestanden?
-const firstAccept = [...tasks.values()].map((rs) => rs.find((r) => r.phase === "accept")).filter(Boolean) as Run[];
+const firstAccept = [...tasks.values()].map((rs) => rs.find((r) => r.phase === "accept" && r.status !== "aborted")).filter(Boolean) as Run[];
 const firstPass = firstAccept.filter((r) => r.status === "review").length;
 
 const summary = {
@@ -58,6 +58,7 @@ const summary = {
   entwicklung: { laeufe: builds.length, schnittSek: avg(builds.map((r) => r.seconds ?? 0)), schnittSchritte: avg(builds.map((r) => r.turns ?? 0)), aenderungswuensche: builds.filter((r) => r.mode === "change-request").length, rueckgabenAusAbnahme: builds.filter((r) => r.mode === "rework").length },
   abnahme: { laeufe: accepts.length, bestanden: accepts.filter((r) => r.status === "review").length, zurueckgegeben: accepts.filter((r) => r.status === "working").length, nichtBestandenMensch: accepts.filter((r) => r.status === "unresolved").length, beimErstenMalBestanden: firstPass, mitAbnahme: firstAccept.length },
   fehlgeschlagen: runs.filter((r) => r.status === "failed").length,
+  abgebrochen: runs.filter((r) => r.status === "aborted").length,
   kostenGegenwertUsd: sum(runs.map((r) => r.costUsd ?? 0)),
 };
 
@@ -80,4 +81,5 @@ console.log(`  beim ersten Mal bestanden  ${firstPass} von ${firstAccept.length}
 console.log(`  zurückgegeben              ${summary.abnahme.zurueckgegeben}`);
 console.log(`  nicht bestanden (du entsch.) ${summary.abnahme.nichtBestandenMensch}`);
 console.log(`\nFehlgeschlagen               ${summary.fehlgeschlagen}`);
+console.log(`Abgebrochen, neu gestartet   ${summary.abgebrochen}`);
 console.log(`Kosten-Gegenwert (API-Preis) ${usd(summary.kostenGegenwertUsd)}  · läuft über dein Abo, zählt gegen dessen Limits\n`);

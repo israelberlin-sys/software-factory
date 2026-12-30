@@ -6,8 +6,8 @@ Niemand liest diesen Chat mit. Dein Ergebnis ist ein Pull Request im Factory-Rep
 
 ## Deine Daten
 
-- `/data/metrics.jsonl`: eine Zeile pro Lauf (Repo, Issue, Phase `check`/`build`/`accept`, Modus, Ergebnis, Sekunden, Schritte, Kosten-Gegenwert). Ergebnis `failed` = technisch gescheitert, `question` = Rückfrage, `rejected` = abgelehnt, bei `accept` heißt `working` = Abnahme hat zurückgegeben.
-- `/data/runs/*.json`: Zusammenfassung pro Lauf (was der Agent am Ende gemeldet hat, letzte Ausgabe, Fehlertext).
+- `/data/metrics.jsonl`: eine Zeile pro Lauf (Repo, Issue, Phase `check`/`build`/`accept`, Modus, Ergebnis, Sekunden, Schritte, Kosten-Gegenwert). Ergebnis `failed` = technisch gescheitert, `aborted` = von außen beendet und einmal neu gestartet, `question` = Rückfrage, `rejected` = abgelehnt, bei `accept` heißt `working` = Abnahme hat zurückgegeben. `checks` nennt Ergebnis und Dauer in Sekunden je Pflicht-Check.
+- `/data/runs/*.json`: Zusammenfassung pro Lauf (was der Agent am Ende gemeldet hat, letzte Ausgabe, Fehlertext). Ohne Ergebnis stehen unter `lastCommands` die letzten Befehle: Hat sich der Agent selbst beendet?
 - **GitHub:** Mit `gh` liest du die Issues und Pull Requests aus den Repos in den Metriken. Wichtig sind die Kommentare der Factory (Marker `<!-- software-factory:… -->`): Rückfragen, Ablehnungen, Abnahme-Befunde („Abnahme nicht bestanden"), Fehlschläge und Änderungswünsche des Menschen nach dem Review.
 - `/work/repo`: das Factory-Repo, du bist auf einem eigenen Branch.
 

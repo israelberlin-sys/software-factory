@@ -269,6 +269,7 @@ Die Konfiguration liegt in `/etc/software-factory/config.json`. Die wichtigsten 
 | `jobTimeoutMinutes` | `90` | Danach wird ein Lauf abgebrochen |
 | `containerMemory` | `3g` | Arbeitsspeicher pro Agent-Container |
 | `containerCpus` | leer (unbegrenzt) | CPU-Grenze pro Agent-Container als Text, z. B. `"1.5"`. Höchstens so viele wie der Server Kerne hat, sonst startet kein Job. Nur in diesem Fork |
+| `e2eWorkers` | leer | Wie viele Browser-Tests je Container gleichzeitig laufen. Kommt als `E2E_WORKERS` an und wirkt nur, wenn die `playwright.config.ts` des Repos die Variable liest. Nur in diesem Fork |
 | `preview.max` | `1` | Gleichzeitige Vorschauen |
 | `preview.domain` | leer | Subdomain für HTTPS-Vorschauen (Schritt 6b) |
 | `allowedUsers` | `[]` | Weitere GitHub-Nutzer, deren Antworten und Änderungswünsche die Factory annimmt. Dein eigener Login zählt immer |

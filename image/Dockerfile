@@ -38,7 +38,7 @@ COPY playbooks/improve.md /factory/improve.md
 COPY workflows/ /factory/workflows/
 COPY image/pocock-build.sh /factory/pocock-build.sh
 COPY image/hooks/ /factory/hooks/
-RUN chmod +x /usr/local/bin/factory-* /factory/*.sh /factory/hooks/*
+RUN chmod +x /usr/local/bin/gh /usr/local/bin/factory-* /factory/*.sh /factory/hooks/*
 
 # Matt Pococks Skills (github.com/mattpocock/skills, MIT), unverändert und auf festem Stand. Sie liegen beim
 # Workflow pocock, der entrypoint stellt sie nur dort bereit. Installiert wird, was auch sein Plugin enthält.
