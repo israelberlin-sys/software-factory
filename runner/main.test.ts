@@ -473,13 +473,15 @@ let previewBox: { labels: Record<string, string>; running: boolean } | null = nu
 let previewRuns = false; // eine neue Vorschau läuft, sonst stürzt sie sofort ab
 let previewLog = "", previewState: any = { ExitCode: 1 };
 let exited: any = null; // ein beendeter Container für tick
+let needed: Record<number, any> = {}; // Voraussetzungen aus „Braucht:“, ein Text ist ein Fehler von gh
+let viewFor: ((n: number) => any) | null = null; // je Nummer ein eigenes Issue
 let viewed: any = null; // Stand des Issues beim Nachladen, sonst wie in der Liste
 (globalThis as any).Bun = {
   spawn(cmd: string[], opts: any) {
     const call: Call = { cmd, stdin: "" };
     calls.push(call);
     let out = "";
-    if (cmd[0] === "gh" && cmd[1] === "issue" && cmd[2] === "view") out = JSON.stringify(viewed ?? (openIssues[0] ? { state: "OPEN", ...openIssues[0] } : issue([])));
+    if (cmd[0] === "gh" && cmd[1] === "issue" && cmd[2] === "view") out = JSON.stringify(viewed ?? (viewFor ? { state: "OPEN", ...viewFor(Number(cmd[3])) } : openIssues[0] ? { state: "OPEN", ...openIssues[0] } : issue([])));
     if (cmd[0] === "gh" && cmd[1] === "issue" && cmd[2] === "list") out = JSON.stringify(cmd.includes("open") ? openIssues : []);
     if (cmd[0] === "gh" && cmd[1] === "pr" && cmd[2] === "list") out = openPr && !mergedPr && cmd.includes("open") ? '[{"number":1,"url":"https://x/pull/1","state":"OPEN","mergeable":"' + mergeable + '","headRefOid":"' + headSha + '"}]' : "[]";
     if (cmd[0] === "gh" && cmd[1] === "api" && String(cmd[2]).includes("/git/ref/heads/")) out = (baseSha && !String(cmd[2]).includes("/heads/factory/") ? baseSha : headSha) + "\n";
@@ -495,6 +497,8 @@ let viewed: any = null; // Stand des Issues beim Nachladen, sonst wie in der Lis
     if (api.endsWith("/contents/.github/workflows")) out = workflows ? '[{"name":"ci.yml"}]' : "";
     if (/\/pulls\/1\/merge$/.test(api) && !mergeError) { mergedPr = true; out = '{"merged":true,"sha":"fertig1"}'; }
     const path = String(cmd[2]);
+    const need = path.match(/^repos\/a\/b\/issues\/(\d+)$/) && (needed[Number(path.split("/").at(-1))] ?? "Not Found (HTTP 404)");
+    if (need && typeof need !== "string") out = JSON.stringify({ labels: [], ...need });
     if (cmd[1] === "api" && path === "repos/a/b") out = JSON.stringify({ default_branch: "main" });
     if (cmd[1] === "api" && path.includes("/contents/.factory/setup.json"))
       out = JSON.stringify({ content: Buffer.from(JSON.stringify({ protected: protectedPaths, checks: baseChecks, textOnly })).toString("base64") });
@@ -510,7 +514,7 @@ let viewed: any = null; // Stand des Issues beim Nachladen, sonst wie in der Lis
       if (cmd[1] === "rm") previewBox = null;
     }
     const mergeErr = api.endsWith("/merges") ? updateError : /\/pulls\/1\/merge$/.test(api) ? mergeError : api.endsWith("/contents/.github/workflows") && !workflows ? "Not Found (HTTP 404)" : "";
-    const err = mergeErr || ((cmd[1] === "issue" || cmd[1] === "pr") && cmd[2] === "comment" ? commentError : cmd[0] === "docker" && cmd[1] === "run" ? dockerError : path.includes("/compare/") && compareErrors > 0 && compareErrors-- ? "HTTP 502" : path.includes("/git/ref/heads/factory/") ? refError : path.includes("/contents/.factory/setup.json") ? setupError : cmd[1] === "issue" && cmd[2] === "edit" ? labelError : "");
+    const err = mergeErr || (typeof need === "string" ? need : "") || ((cmd[1] === "issue" || cmd[1] === "pr") && cmd[2] === "comment" ? commentError : cmd[0] === "docker" && cmd[1] === "run" ? dockerError : path.includes("/compare/") && compareErrors > 0 && compareErrors-- ? "HTTP 502" : path.includes("/git/ref/heads/factory/") ? refError : path.includes("/contents/.factory/setup.json") ? setupError : cmd[1] === "issue" && cmd[2] === "edit" ? labelError : "");
     return {
       stdout: new Blob([out]).stream(), stderr: new Blob([err]).stream(), kill() {},
       exited: (async () => { if (opts.stdin instanceof Blob) call.stdin = await opts.stdin.text(); return err ? 1 : 0; })(),
@@ -793,6 +797,105 @@ test("Der Lauf startet mit dem frisch geladenen Issue, nicht mit der Liste", asy
       assert.equal((await start(cfg(), "approved", "B", [FREI])).run, undefined);
     }
   } finally { viewed = null; }
+});
+
+// ---------- Warten auf andere Issues („Braucht: #…“) ----------
+
+const wartet = async (c: Config, deps: Record<number, any>, body = "Braucht: #120", stage = "new", comments: any[] = [], ...labels: string[]) => {
+  needed = deps;
+  try { return await start(c, stage, body, comments, ...labels); } finally { needed = {}; }
+};
+const OFFEN = { state: "open" }, UMGESETZT = { state: "closed", state_reason: "completed" };
+
+test("Braucht: ein offenes Issue hält auf, mit genau einem Hinweis, danach startet die Prüfung von selbst", async () => {
+  const c = cfg();
+  const r = await wartet(c, { 120: OFFEN });
+  assert.equal(r.run, undefined);
+  assert.match(r.comment, /software-factory:notice -->[\s\S]*#120/);
+  assert.deepEqual(await wartet(c, { 120: OFFEN }), { run: undefined, step: "", comment: "" });
+  assert.match((await wartet(c, { 120: UMGESETZT })).run!, /PHASE=check/);
+  assert.match(auftrag(c), /Voraussetzungen.*erledigt.*#120/);
+});
+
+test("Braucht: erledigt heißt umgesetzt, auch wenn das Issue noch offen ist oder die Nummer ein Pull Request ist", async () => {
+  for (const [dep, startet] of [
+    [{ state: "open", labels: [{ name: "factory:done" }] }, true],
+    [{ state: "closed", state_reason: null }, true],
+    [{ state: "closed", pull_request: { merged_at: "2026-12-01T00:00:00Z" } }, true],
+    [{ state: "closed", pull_request: { merged_at: null } }, false],
+    [{ state: "closed", state_reason: "not_planned" }, false],
+    [{ state: "closed", state_reason: "duplicate" }, false],
+  ] as [any, boolean][]) {
+    const r = await wartet(cfg(), { 120: dep });
+    assert.equal(!!r.run, startet, JSON.stringify(dep));
+    if (!startet) assert.match(r.comment, /nicht umgesetzt/);
+  }
+});
+
+test("Braucht: fehlendes Issue und Verweis auf sich selbst warten und sagen, was zu tun ist", async () => {
+  const fehlt = await wartet(cfg(), {});
+  assert.equal(fehlt.run, undefined);
+  assert.match(fehlt.comment, /#120.*gibt es nicht/);
+  const selbst = await wartet(cfg(), { 7: OFFEN }, "Braucht: #7");
+  assert.equal(selbst.run, undefined);
+  assert.match(selbst.comment, /dieses Issue selbst/);
+});
+
+test("Braucht: eine GitHub-Störung startet nichts und meldet nichts Falsches", async () => {
+  const r = await wartet(cfg(), { 120: "Bad Gateway (HTTP 502)" });
+  assert.equal(r.run, undefined);
+  assert.equal(r.comment, "");
+});
+
+test("Braucht: bei zwei Voraussetzungen zählt die letzte, ohne zweiten Hinweis", async () => {
+  const c = cfg(), body = "Text\r\nBraucht: #120, #121\r\nmehr";
+  assert.match((await wartet(c, { 120: OFFEN, 121: OFFEN }, body)).comment, /#120[\s\S]*#121/);
+  const r = await wartet(c, { 120: UMGESETZT, 121: OFFEN }, body);
+  assert.equal(r.run, undefined);
+  assert.equal(r.comment, "");
+  assert.match((await wartet(c, { 120: UMGESETZT, 121: { state: "closed", state_reason: "not_planned" } }, body)).comment, /#121.*nicht umgesetzt/);
+  assert.match((await wartet(c, { 120: UMGESETZT, 121: UMGESETZT }, body)).run!, /PHASE=check/);
+});
+
+test("Braucht: nur die festgelegte Form zählt, eine Nummer in anderer Form startet nicht still", async () => {
+  for (const body of ["Braucht: mehr Platz", "Das Feature Braucht: #120", "> Braucht: #120", "Braucht mehr als #120"])
+    assert.match((await wartet(cfg(), { 120: OFFEN }, body)).run!, /PHASE=check/, body);
+  for (const body of ["Braucht: PROJ-3", "Braucht: #120 (Login)", "Braucht: andere/app#120", "Braucht: https://github.com/a/b/issues/120"]) {
+    const r = await wartet(cfg(), { 120: UMGESETZT }, body);
+    assert.equal(r.run, undefined, body);
+    assert.match(r.comment, /Braucht: #120, #121/, body);
+  }
+  for (const body of ["**Braucht:** #120", "- braucht: #120 und #121.", "Braucht: #120 #121"])
+    assert.equal((await wartet(cfg(), { 120: UMGESETZT, 121: OFFEN, }, body + "\nBraucht: #121")).run, undefined, body);
+});
+
+test("Braucht: ein abgelehntes Issue mit Antwort wartet in „Neu“ und startet danach", async () => {
+  const c = cfg(), verlauf = [k("1", "<!-- software-factory:rejected:check -->"), k("2", "Zeile ergänzt")];
+  const r = await wartet(c, { 120: OFFEN }, "Braucht: #120", "rejected", verlauf);
+  assert.equal(r.run, undefined);
+  assert.ok(calls.some((x) => x.cmd.includes("--add-label") && x.cmd.includes("factory:new")));
+  const danach = [...verlauf, k("3", "<!-- software-factory:notice -->")];
+  assert.match((await wartet(c, { 120: UMGESETZT }, "Braucht: #120", "new", danach)).run!, /PHASE=check/);
+  assert.match((await wartet(cfg(), { 120: UMGESETZT }, "Braucht: #120", "rejected", verlauf)).run!, /PHASE=check/);
+});
+
+test("Braucht: hält nur vor der Prüfung auf und gilt auch bei pocock", async () => {
+  assert.match((await wartet(cfg(), { 120: OFFEN }, "Braucht: #120", "approved")).run!, /PHASE=build/);
+  assert.equal((await wartet(cfg(), { 120: OFFEN }, "Braucht: #120", "new", [], "pocock")).run, undefined);
+  assert.match((await wartet(cfg(), { 120: UMGESETZT }, "Braucht: #120", "new", [], "pocock")).run!, /WORKFLOW=pocock -e PHASE=check/);
+});
+
+test("Braucht: ein wartendes Issue belegt keinen Platz", async () => {
+  const c = cfg();
+  c.repos = ["a/b"]; c.maxParallel = 1;
+  setContainerUid(-1); setFactoryLogin("bot");
+  openIssues = [{ ...labeled("factory", "factory:new"), body: "Braucht: #120", comments: [] }, { ...labeled("factory", "factory:new"), number: 8, body: "B", comments: [] }];
+  viewed = null; needed = { 120: OFFEN }; calls.length = 0;
+  viewFor = (n) => openIssues.find((i) => i.number === n);
+  try { await tick(c); } finally { openIssues = []; needed = {}; viewFor = null; }
+  const runs = calls.filter((x) => x.cmd[0] === "docker" && x.cmd[1] === "run" && x.cmd[2] === "-d").map((x) => x.cmd.join(" "));
+  assert.equal(runs.length, 1);
+  assert.match(runs[0], /sf\.issue=8/);
 });
 
 // ---------- Vorschau: Abstürze ----------

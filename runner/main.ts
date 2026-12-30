@@ -176,7 +176,7 @@ export function redact(text: string): string {
  * `relaunch` = Modus eines von außen beendeten Laufs, der einmal neu startet.
  * `auto` = Bau-Läufe in Folge, die nur Kommentare aus laufenden Jobs ausgelöst haben.
  */
-type IssueState = { lostRetries?: number; seen?: string[]; fresh?: string[]; relaunch?: Mode; auto?: number };
+type IssueState = { lostRetries?: number; seen?: string[]; fresh?: string[]; relaunch?: Mode; auto?: number; waiting?: string };
 /** Schreibt ein Agent trotz Verbot selbst Kommentare, sähe jeder wie ein neuer Wunsch aus: nach so vielen Läufen entscheidet der Mensch. */
 const MAX_AUTO = 3;
 const stateFile = (cfg: Config, repo: string, n: number) => join(cfg.dataDir, "state", `${repo.replace("/", "__")}__${n}.json`);
@@ -1409,6 +1409,60 @@ async function findConflict(cfg: Config, repo: string, issue: Issue, s: IssueSta
   return known.tried === base && !known.open ? null : { base, prUrl: pr.url };
 }
 
+/**
+ * Voraussetzungen aus dem Issue-Text: eigene Zeile `Braucht: #120, #121`. `unclear` = eine Nummer steht da, aber in
+ * anderer Form. Dann lieber nachfragen als still starten. Ohne Nummer ist es gewöhnlicher Text.
+ */
+export function readNeeds(body: string): { needs: number[]; unclear: boolean } {
+  const needs = new Set<number>();
+  let unclear = false;
+  for (const [, rest] of body.matchAll(/^[ \t]*(?:[-*][ \t]+)?\**Braucht:\**[ \t]*(.*)$/gim)) {
+    if (/^#\d+(?:(?:\s*,\s*|\s+und\s+|\s+)#\d+)*\s*\.?\s*$/i.test(rest)) for (const m of rest.matchAll(/#(\d+)/g)) needs.add(Number(m[1]));
+    else if (/#\d|PROJ-\d|\/(?:issues|pull)\/\d/i.test(rest)) unclear = true;
+  }
+  return { needs: [...needs], unclear };
+}
+
+/** Stand einer Voraussetzung. Nur ein 404 heißt „gibt es nicht“, eine Störung wirft und der nächste Durchlauf versucht es wieder. */
+async function needState(repo: string, n: number): Promise<"done" | "open" | "dropped" | "missing"> {
+  let x: any;
+  try { x = JSON.parse(await gh(["api", `repos/${repo}/issues/${n}`])); }
+  catch (e) { if (String(e).includes("(HTTP 404)")) return "missing"; throw e; }
+  if (x.labels?.some((l: any) => l.name === "factory:done")) return "done"; // gemergt, aber noch nicht geschlossen
+  if (x.state !== "closed") return "open";
+  if (x.pull_request) return x.pull_request.merged_at ? "done" : "dropped";
+  return ["not_planned", "duplicate"].includes(x.state_reason) ? "dropped" : "done";
+}
+
+/** Wartet das Issue noch auf andere? Dann steht es in „Neu“, und der Grund steht einmal als Kommentar da. */
+async function isWaiting(cfg: Config, repo: string, issue: Issue, saved: IssueState, { needs, unclear }: ReturnType<typeof readNeeds>): Promise<boolean> {
+  const open: string[] = [], problems: string[] = [];
+  if (unclear) problems.push("Die Zeile `Braucht:` ist nicht lesbar. Schreib sie so, ohne weiteren Text: `Braucht: #120, #121`. Es zählen nur Nummern aus diesem Repo.");
+  for (const n of needs) {
+    if (n === issue.number) { problems.push(`#${n} ist dieses Issue selbst.`); continue; }
+    const state = await needState(repo, n);
+    if (state === "open") open.push(`#${n}`);
+    if (state === "dropped") problems.push(`#${n} wurde geschlossen, aber nicht umgesetzt.`);
+    if (state === "missing") problems.push(`#${n} gibt es nicht.`);
+  }
+  if (!open.length && !problems.length) return false;
+  // Erst das Label: Nach dem Hinweis gälte die Antwort auf eine Ablehnung als erledigt
+  if (stageOf(issue) !== "new") await setStage(repo, issue, "new");
+  await syncBoard(cfg, issue.url, "new");
+  // Nicht bei jeder erledigten Voraussetzung neu melden, nur bei geänderter Zeile oder neuem Problem
+  const key = JSON.stringify([needs, problems]);
+  if (saved.waiting === key) return true;
+  await comment(repo, issue.number, "notice", [
+    "### ⏳ Dieses Issue wartet noch", "",
+    ...(open.length ? [`Zuerst müssen fertig sein: ${open.join(", ")}. Danach startet die Factory hier von selbst.`, ""] : []),
+    ...(problems.length ? ["**Hier bist du gefragt:**", ...problems.map((p) => `- ${p}`), ""] : []),
+    "_Zum Ändern den Text des Issues bearbeiten. Ohne die Zeile `Braucht:` startet es sofort._",
+  ].join("\n"));
+  setState(cfg, repo, issue.number, { ...saved, waiting: key });
+  log("issue:waiting", { repo, issue: issue.number, open, problems: problems.length });
+  return true;
+}
+
 async function tickRepo(cfg: Config, repo: string, containers: Container[], slots: { free: number }) {
   const issues: Issue[] = JSON.parse(await gh(["issue", "list", "-R", repo, "--label", cfg.label, "--state", "open",
     "--json", "number,title,body,url,labels,comments", "--limit", "100"]));
@@ -1473,6 +1527,8 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
     const conflict = next ? null : await findConflict(cfg, repo, now, saved);
     if (conflict) next = { phase: "build", mode: "conflict" };
     if (!next) return;
+    const needs = next.phase === "check" && ["new", "rejected"].includes(stageOf(now) ?? "new") ? readNeeds(now.body ?? "") : null;
+    if (needs && (needs.needs.length || needs.unclear) && await isWaiting(cfg, repo, now, saved, needs)) return;
     const prUrl = conflict ? conflict.prUrl : ["inspect", "accept"].includes(next.phase) || ["rework", "change-request", "conflict"].includes(next.mode) ? (await findPr(repo, issue.number, "open"))?.url : undefined;
     if (next.mode === "change-request" && !prUrl) {
       if (stageOf(now) === "review") return;
@@ -1498,7 +1554,7 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
     }
     if (next.lost && !(await lostJob(cfg, repo, now, next.phase))) return;
 
-    let extra: string | undefined;
+    let extra = needs?.needs.length ? `Voraussetzungen aus \`Braucht:\` sind erledigt: ${needs.needs.map((n) => `#${n}`).join(", ")}. Ein früherer Hinweis, dass das Issue wartet, gilt nicht mehr.` : undefined;
     const plan = next.phase === "accept" && sha ? await acceptPlan(cfg, repo, now, sha) : undefined;
     if (next.phase === "accept" || next.phase === "inspect") {
       const inspect = next.phase === "inspect", reworks = reworksSinceApproval(now, next.phase);
