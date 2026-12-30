@@ -552,8 +552,9 @@ async function launch(cfg: Config, repo: string, issue: Issue, phase: Phase, mod
   await docker(["rm", "-f", name]).catch(() => {});
   // Vor dem Start: Scheitert er, gilt der Job als verloren und der Neustart nach Abbruch ist verbraucht
   setState(cfg, repo, issue.number, { lostRetries: state.lostRetries, seen, fresh, auto });
+  // --init: Als Prozess 1 überhört der entrypoint SIGTERM, und Docker beendet ihn nach 10 s hart (137). Nur bei 143 startet finish neu.
   await docker([
-    "run", "-d", "--name", name,
+    "run", "-d", "--init", "--name", name,
     "--label", "software-factory=1", "--label", `sf.repo=${repo}`, "--label", `sf.issue=${issue.number}`, "--label", `sf.phase=${phase}`, "--label", `sf.mode=${mode}`, "--label", `sf.workflow=${cfg.workflow}`,
     ...(sha ? ["--label", `sf.sha=${sha}`] : []),
     ...(plan.light ? ["--label", "sf.light=1"] : []),
