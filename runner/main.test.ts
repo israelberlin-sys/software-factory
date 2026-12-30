@@ -469,6 +469,9 @@ let mergeError = "";
 let updateError = "";
 let commentError = "";
 let dockerError = "";
+let previewBox: { labels: Record<string, string>; running: boolean } | null = null; // der Vorschau-Container
+let previewRuns = false; // eine neue Vorschau läuft, sonst stürzt sie sofort ab
+let previewLog = "", previewState: any = { ExitCode: 1 };
 let exited: any = null; // ein beendeter Container für tick
 let viewed: any = null; // Stand des Issues beim Nachladen, sonst wie in der Liste
 (globalThis as any).Bun = {
@@ -478,7 +481,7 @@ let viewed: any = null; // Stand des Issues beim Nachladen, sonst wie in der Lis
     let out = "";
     if (cmd[0] === "gh" && cmd[1] === "issue" && cmd[2] === "view") out = JSON.stringify(viewed ?? (openIssues[0] ? { state: "OPEN", ...openIssues[0] } : issue([])));
     if (cmd[0] === "gh" && cmd[1] === "issue" && cmd[2] === "list") out = JSON.stringify(cmd.includes("open") ? openIssues : []);
-    if (cmd[0] === "gh" && cmd[1] === "pr" && cmd[2] === "list") out = openPr && !mergedPr && cmd.includes("open") ? '[{"number":1,"url":"https://x/pull/1","state":"OPEN","mergeable":"' + mergeable + '"}]' : "[]";
+    if (cmd[0] === "gh" && cmd[1] === "pr" && cmd[2] === "list") out = openPr && !mergedPr && cmd.includes("open") ? '[{"number":1,"url":"https://x/pull/1","state":"OPEN","mergeable":"' + mergeable + '","headRefOid":"' + headSha + '"}]' : "[]";
     if (cmd[0] === "gh" && cmd[1] === "api" && String(cmd[2]).includes("/git/ref/heads/")) out = (baseSha && !String(cmd[2]).includes("/heads/factory/") ? baseSha : headSha) + "\n";
     if (cmd[0] === "gh" && cmd[1] === "pr" && cmd[2] === "list" && mergedPr && cmd.includes("merged")) out = '[{"number":1,"url":"https://x/pull/1","state":"MERGED"}]';
     if (cmd[0] === "gh" && cmd[1] === "pr" && cmd[2] === "view") {
@@ -499,8 +502,15 @@ let viewed: any = null; // Stand des Issues beim Nachladen, sonst wie in der Lis
     if (cmd[0] === "gh" && cmd[1] === "pr" && cmd[2] === "diff") out = "src/app/page.tsx\n";
     if (cmd[0] === "docker" && cmd[1] === "ps" && cmd.includes("label=software-factory=1") && exited) out = "sf-a-b-7\n";
     if (cmd[0] === "docker" && cmd[1] === "inspect" && exited) out = JSON.stringify([exited]);
+    if (cmd[0] === "docker" && cmd.includes("sf.preview=1")) previewBox = { running: previewRuns, labels: Object.fromEntries(cmd.filter((x) => x.startsWith("sf.")).map((x) => x.split("="))) };
+    if (cmd[0] === "docker" && cmd[1] === "ps" && cmd.includes("label=sf.preview=1") && previewBox) out = "sf-preview-a-b-7\n";
+    if (cmd[0] === "docker" && cmd.at(-1) === "sf-preview-a-b-7") {
+      if (cmd[1] === "inspect") out = JSON.stringify([{ Config: { Labels: previewBox!.labels }, State: { Running: previewBox!.running, ...previewState } }]);
+      if (cmd[1] === "logs") out = previewLog;
+      if (cmd[1] === "rm") previewBox = null;
+    }
     const mergeErr = api.endsWith("/merges") ? updateError : /\/pulls\/1\/merge$/.test(api) ? mergeError : api.endsWith("/contents/.github/workflows") && !workflows ? "Not Found (HTTP 404)" : "";
-    const err = mergeErr || (cmd[1] === "issue" && cmd[2] === "comment" ? commentError : cmd[0] === "docker" && cmd[1] === "run" ? dockerError : path.includes("/compare/") && compareErrors > 0 && compareErrors-- ? "HTTP 502" : path.includes("/git/ref/heads/factory/") ? refError : path.includes("/contents/.factory/setup.json") ? setupError : cmd[1] === "issue" && cmd[2] === "edit" ? labelError : "");
+    const err = mergeErr || ((cmd[1] === "issue" || cmd[1] === "pr") && cmd[2] === "comment" ? commentError : cmd[0] === "docker" && cmd[1] === "run" ? dockerError : path.includes("/compare/") && compareErrors > 0 && compareErrors-- ? "HTTP 502" : path.includes("/git/ref/heads/factory/") ? refError : path.includes("/contents/.factory/setup.json") ? setupError : cmd[1] === "issue" && cmd[2] === "edit" ? labelError : "");
     return {
       stdout: new Blob([out]).stream(), stderr: new Blob([err]).stream(), kill() {},
       exited: (async () => { if (opts.stdin instanceof Blob) call.stdin = await opts.stdin.text(); return err ? 1 : 0; })(),
@@ -784,6 +794,77 @@ test("Der Lauf startet mit dem frisch geladenen Issue, nicht mit der Liste", asy
     }
   } finally { viewed = null; }
 });
+
+// ---------- Vorschau: Abstürze ----------
+
+const gemeldet = () => calls.filter((x) => x.cmd[1] === "pr" && x.cmd[2] === "comment" && x.stdin.includes("preview-failed")).map((x) => x.stdin);
+for (const [titel, state, grund] of [
+  ["Docker startet nicht", { Error: "port is already allocated", ExitCode: 128 }, /port is already allocated/],
+  ["zu wenig Speicher", { OOMKilled: true, ExitCode: 137 }, /preview\.memory/],
+] as const) {
+  test(`Vorschau: ${titel}, die Meldung nennt den Grund, steht sie schon da, kommt sie nicht noch einmal`, () => mitPr(async () => {
+    const vorher = headSha;
+    previewState = state;
+    try {
+      for (const schonDa of [false, true]) {
+        const c = cfg({ preview: { host: "h", password: "x" } });
+        process.env.FACTORY_CADDYFILE = join(c.dataDir, "Caddyfile");
+        headSha = `${titel.length}${schonDa}`; // eigener Stand, der Zähler liegt im Speicher
+        if (schonDa) prInfo = { comments: [k("30", `<!-- software-factory:preview-failed:${headSha} -->`)] };
+        for (let i = 0; i < 4; i++) await start(c, "review", "B", [FERTIG]);
+        assert.equal(gemeldet().length, schonDa ? 0 : 1);
+        if (!schonDa) assert.match(gemeldet()[0], grund);
+      }
+    } finally { headSha = vorher; previewState = { ExitCode: 1 }; previewBox = null; prInfo = {}; delete process.env.FACTORY_CADDYFILE; }
+  }));
+}
+
+test("Vorschau: scheitert eine, bekommt der andere Pull Request seine trotzdem", () => mitPr(async () => {
+  const c = cfg({ preview: { host: "h", password: "x", max: 2 } }), vorher = headSha;
+  process.env.FACTORY_CADDYFILE = join(c.dataDir, "Caddyfile");
+  headSha = "zwei222";
+  setContainerUid(-1);
+  c.repos = ["a/b"];
+  const offen = { ...labeled("factory", "factory:review"), body: "B", comments: [FERTIG] };
+  openIssues = [offen, { ...offen, number: 8 }];
+  dockerError = "Klonen gescheitert";
+  calls.length = 0;
+  try {
+    await tick(c);
+    const geklont = calls.filter((x) => x.cmd.includes("--rm")).map((x) => x.cmd.find((y) => y.startsWith("BRANCH=")));
+    assert.deepEqual(geklont.filter(Boolean).sort(), ["BRANCH=factory/7", "BRANCH=factory/8"]);
+  } finally { openIssues = []; dockerError = ""; headSha = vorher; previewBox = null; delete process.env.FACTORY_CADDYFILE; }
+}));
+
+test("Vorschau: nach drei Abstürzen ist Schluss, der Grund steht einmal am Pull Request, ein neuer Stand versucht es neu", () => mitPr(async () => {
+  const c = cfg({ preview: { host: "h", password: "x" } }), vorher = headSha;
+  process.env.FACTORY_CADDYFILE = join(c.dataDir, "Caddyfile");
+  const runde = async () => {
+    await start(c, "review", "B", [FERTIG]);
+    return {
+      started: calls.filter((x) => x.cmd[0] === "docker" && x.cmd[2] === "-d" && x.cmd.includes("sf.preview=1")).length,
+      told: gemeldet(),
+    };
+  };
+  previewLog = "\x1b[31msh: next: not found\n```\nAPI_TOKEN=geheim123\n";
+  try {
+    for (let i = 0; i < 3; i++) assert.deepEqual(await runde(), { started: 1, told: [] });
+    commentError = "GitHub gestört"; // die Meldung kommt nicht an, der nächste Durchlauf holt sie nach
+    assert.equal((await runde()).started, 0);
+    commentError = "";
+    const r = await runde();
+    assert.equal(r.started, 0);
+    assert.equal(r.told.length, 1);
+    assert.match(r.told[0], /next: not found/);
+    assert.doesNotMatch(r.told[0], /geheim123|\x1b/);
+    assert.equal(r.told[0].split("```").length, 3); // das Protokoll bricht nicht aus dem Block aus
+    for (let i = 0; i < 3; i++) assert.deepEqual(await runde(), { started: 0, told: [] });
+    headSha = "neu2222";
+    previewRuns = true;
+    assert.deepEqual(await runde(), { started: 1, told: [] });
+    assert.deepEqual(await runde(), { started: 0, told: [] }); // läuft
+  } finally { headSha = vorher; previewRuns = false; previewBox = null; previewLog = commentError = ""; delete process.env.FACTORY_CADDYFILE; }
+}));
 
 // ---------- Abgebrochene Läufe ----------
 
