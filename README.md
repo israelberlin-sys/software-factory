@@ -15,7 +15,9 @@ Eine Software Factory mit Claude Code, die rund um die Uhr auf deinem eigenen Se
 3. Ein Agent auf deinem Server prüft die Spec und schreibt Testszenarien. Ein zweiter Agent entwickelt: Architektur, Umsetzung, Tests, Pull Request mit Belegen (Checks, Screenshots, getroffene Annahmen). Ein dritter, unabhängiger Agent nimmt das Ergebnis mit den Testszenarien ab, die der Entwickler nie gesehen hat. Ist etwas unklar, fragt die Factory im Issue nach und macht weiter, sobald du antwortest.
 4. Du prüfst den Pull Request und mergst. Auf Wunsch mergt je Repo der Runner selbst, sobald alle Nachweise vorliegen (`autoMerge`, Standard: aus). Ein Agent mergt nie.
 
-Bugs gehen auch ohne Spec: Issue mit Label `factory` anlegen und beschreiben, was falsch ist und was du erwartest. Ebenso kleine Änderungen an Vorhandenem, wenn der Titel mit `Änderung:` beginnt und Ist und Soll beschrieben sind.
+Bugs gehen auch ohne Spec: Issue mit Label `factory` anlegen und beschreiben, was falsch ist und was du erwartest. Ebenso kleine Änderungen an Vorhandenem, wenn der Titel mit `Änderung:` beginnt und Ist und Soll beschrieben sind. `/to-factory` prüft auch diese vorab und legt das Issue an.
+
+**Reihenfolge:** Steht im Issue-Text eine eigene Zeile `Braucht: #120, #121`, bleibt das Issue in „Neu“, bis die genannten Issues umgesetzt sind, und startet dann von selbst. Worauf es wartet, steht als Kommentar im Issue. Das gilt für beide Workflows.
 
 **Status auf dem Board:** Neu → In Prüfung → Rückfrage / Abgelehnt → Freigegeben → In Arbeit (Architektur · Umsetzung · Tests) → Code-Review (optional, siehe `inspectModel`) → Abnahme → Review → Fertig, bei technischen Fehlern Fehlgeschlagen. Prüfung, Entwicklung und Abnahme sind getrennte Läufe in eigenen Containern: Neue Issues werden sofort geprüft, entwickelt wird, sobald ein Platz frei ist.
 

@@ -1456,7 +1456,7 @@ async function isWaiting(cfg: Config, repo: string, issue: Issue, saved: IssueSt
     "### ⏳ Dieses Issue wartet noch", "",
     ...(open.length ? [`Zuerst müssen fertig sein: ${open.join(", ")}. Danach startet die Factory hier von selbst.`, ""] : []),
     ...(problems.length ? ["**Hier bist du gefragt:**", ...problems.map((p) => `- ${p}`), ""] : []),
-    "_Zum Ändern den Text des Issues bearbeiten. Ohne die Zeile `Braucht:` startet es sofort._",
+    "_Zum Ändern den Text des Issues bearbeiten. Ohne die Zeile `Braucht:` wartet es nicht mehr._",
   ].join("\n"));
   setState(cfg, repo, issue.number, { ...saved, waiting: key });
   log("issue:waiting", { repo, issue: issue.number, open, problems: problems.length });
