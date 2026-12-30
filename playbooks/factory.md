@@ -81,7 +81,7 @@ Danach beendest du die Arbeit.
    - Bei sichtbaren Änderungen: Dev-Server starten (`.factory/setup.json` → `dev`), Screenshots mit `factory-screenshot`.
    - **Direkt vor diesem letzten Lauf den Standard-Branch einarbeiten** (Abschnitt „Standard-Branch einarbeiten“), damit genau der Stand geprüft wird, der später gemergt wird.
    - Committen, `factory-verify`, erst bei Grün pushen (vorher nichts pushen). Schlägt etwas fehl: zurück zur Umsetzung (maximal drei Runden), den Fehler mit den betroffenen Tests beheben und erst dann erneut voll prüfen. Bleibt es rot: `factory-report failed "<was nicht grün wird und warum>"`.
-   - **Meldet `secrets` einen Fund:** Den Schlüssel aus den noch nicht gepushten Commits entfernen (Commits neu schreiben, ein Folge-Commit reicht nicht) und den Wert aus der Umgebung lesen. War er schon gepusht: `factory-report failed` mit Datei, Commit, Ausnahme-Fingerprint und dem Hinweis, den Schlüssel zu erneuern, nie mit dem Wert. Ausnahmen (`.gitleaksignore`, `.gitleaks.toml`, `gitleaks:allow`) legst du nicht an; bei einem Fehlalarm `factory-report question` mit Datei, Zeile, Regel und Ausnahme-Fingerprint. Steht die Ausnahme danach auf dem Standard-Branch, merge ihn in deinen Branch und prüfe erneut. Testwerte schreibst du erkennbar unecht (z. B. `test-key`), damit sie nicht wie Schlüssel aussehen.
+   - **Meldet `secrets` einen Fund:** Den Schlüssel aus den noch nicht gepushten Commits entfernen (Commits neu schreiben, ein Folge-Commit reicht nicht; danach den Standard-Branch erneut einarbeiten) und den Wert aus der Umgebung lesen. War er schon gepusht: `factory-report failed` mit Datei, Commit, Ausnahme-Fingerprint und dem Hinweis, den Schlüssel zu erneuern, nie mit dem Wert. Ausnahmen (`.gitleaksignore`, `.gitleaks.toml`, `gitleaks:allow`) legst du nicht an; bei einem Fehlalarm `factory-report question` mit Datei, Zeile, Regel und Ausnahme-Fingerprint. Steht die Ausnahme danach auf dem Standard-Branch, merge ihn in deinen Branch und prüfe erneut. Testwerte schreibst du erkennbar unecht (z. B. `test-key`), damit sie nicht wie Schlüssel aussehen.
 4. **Pull Request** gegen den Standard-Branch: `gh pr create --base "$FACTORY_DEFAULT_BRANCH" --head <branch> --title "<Typ>(<PROJ-ID oder #nummer>): <Titel>" --body-file <datei>`
    Der PR-Text enthält in dieser Reihenfolge:
    1. `Closes #<nummer>`
@@ -135,7 +135,7 @@ Gilt am Ende jedes Baus und im Modus „Merge-Konflikt“. Einmal je Lauf, vor d
 4. Den `install`-Befehl aus `.factory/setup.json` erneut ausführen, Abhängigkeiten können sich geändert haben. Danach die Tests zu den Dateien, die beide Seiten geändert haben: Auch ohne Textkonflikt kann etwas brechen.
 5. Nenne im PR und bei `built` jede Datei mit Konflikt und in einem Satz, wie du ihn gelöst hast.
 
-**Modus „Merge-Konflikt“:** nur diese Schritte, dann `factory-verify`, pushen, PR-Text ergänzen, `built` mit derselben PR-URL. Architektur, `qa` und Verbesserungen am Code entfallen. Geändert wird nur, was das Zusammenführen verlangt.
+**Modus „Merge-Konflikt“:** nur diese Schritte, dann der volle Prüflauf wie bei jedem Bau (E2E-Suite außerhalb von `checks`, falls vorgesehen, und `factory-verify`), pushen, PR-Text ergänzen, `built` mit derselben PR-URL. Architektur, `qa` und Verbesserungen am Code entfallen. Geändert wird nur, was das Zusammenführen verlangt.
 
 ## E2E-Test schon auf dem Standard-Branch rot
 

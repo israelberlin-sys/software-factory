@@ -564,11 +564,14 @@ async function baseHead(repo: string, branch?: string): Promise<string> {
 
 /** Ist der Stand `base` des Standard-Branches im Job-Branch enthalten? Alles Unklare ist ein Fehler. */
 async function mergedProblem(repo: string, base: string, head: string): Promise<string | null> {
-  try {
-    const { behind_by } = JSON.parse(await gh(["api", `repos/${repo}/compare/${base}...${head}`]));
-    return behind_by === 0 ? null : `Der Standard-Branch ist nicht eingearbeitet, es fehlt der Stand \`${base}\`.`;
-  } catch (e) {
-    return `Ob der Standard-Branch eingearbeitet ist, ließ sich nicht prüfen: ${redact(String(e)).slice(0, 300)}`;
+  for (let i = 1; ; i++) {
+    try {
+      const { behind_by } = JSON.parse(await gh(["api", `repos/${repo}/compare/${base}...${head}`]));
+      return behind_by === 0 ? null : `Der Standard-Branch ist nicht eingearbeitet, es fehlt der Stand \`${base}\`.`;
+    } catch (e) {
+      if (i === 3) return `Ob der Standard-Branch eingearbeitet ist, ließ sich nicht prüfen: ${redact(String(e)).slice(0, 300)}`;
+      await new Promise((r) => setTimeout(r, Number(process.env.FACTORY_RETRY_MS ?? 10_000)));
+    }
   }
 }
 
@@ -753,12 +756,15 @@ async function finish(cfg: Config, c: Container, reason?: string) {
   // Dauerhaft festhalten, auch nach dem Aufräumen: Grundlage für factory-stats
   const checks = readJobJson(join(dir, "verify.json"))?.results;
   const seconds = Math.max(0, Math.round((Date.parse(c.finishedAt) - Date.parse(c.startedAt)) / 1000));
-  appendFileSync(join(cfg.dataDir, "metrics.jsonl"), JSON.stringify({
-    t: new Date().toISOString(), repo: c.repo, issue: c.issue, phase: c.phase, mode: c.mode, workflow,
-    status: metricStatus, exitCode: c.exitCode, seconds: Number.isFinite(seconds) ? seconds : null,
-    turns: result.num_turns ?? null, costUsd: result.total_cost_usd ?? null, model: modelFor(cfg, c.phase),
-    ...(Array.isArray(checks) ? { checks: checks.map((r: any) => ({ name: r?.name, exit: r?.exit, seconds: r?.seconds })) } : {}),
-  }) + "\n");
+  // Scheitert das Schreiben, darf es den Abschluss nicht aufhalten: Der Lauf ist schon gemeldet
+  try {
+    appendFileSync(join(cfg.dataDir, "metrics.jsonl"), JSON.stringify({
+      t: new Date().toISOString(), repo: c.repo, issue: c.issue, phase: c.phase, mode: c.mode, workflow,
+      status: metricStatus, exitCode: c.exitCode, seconds: Number.isFinite(seconds) ? seconds : null,
+      turns: result.num_turns ?? null, costUsd: result.total_cost_usd ?? null, model: modelFor(cfg, c.phase),
+      ...(Array.isArray(checks) ? { checks: checks.map((r: any) => ({ name: r?.name, exit: r?.exit, seconds: r?.seconds })) } : {}),
+    }) + "\n");
+  } catch (e) { log("metrics:error", { error: String(e) }); }
   await docker(["rm", "-f", c.name]).catch(() => {});
 }
 
@@ -994,7 +1000,8 @@ async function findConflict(cfg: Config, repo: string, issue: Issue, s: IssueSta
   const [pr] = JSON.parse(await gh(["pr", "list", "-R", repo, "--head", `factory/${issue.number}`, "--state", "open", "--json", "url,mergeable"]));
   if (pr?.mergeable !== "CONFLICTING") return null; // UNKNOWN: GitHub rechnet noch, nächster Durchlauf
   const base = await baseHead(repo);
-  return known.tried === base ? null : { base, prUrl: pr.url };
+  // Im Review noch offen heißt: Der Start ist gescheitert, also nachholen
+  return known.tried === base && !known.open ? null : { base, prUrl: pr.url };
 }
 
 async function tickRepo(cfg: Config, repo: string, containers: Container[], slots: { free: number }) {
@@ -1064,7 +1071,7 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
     const conflict = next ? null : await findConflict(cfg, repo, now, saved);
     if (conflict) next = { phase: "build", mode: "conflict" };
     if (!next) return;
-    const prUrl = conflict ? conflict.prUrl : ["inspect", "accept"].includes(next.phase) || ["rework", "change-request"].includes(next.mode) ? (await findPr(repo, issue.number, "open"))?.url : undefined;
+    const prUrl = conflict ? conflict.prUrl : ["inspect", "accept"].includes(next.phase) || ["rework", "change-request", "conflict"].includes(next.mode) ? (await findPr(repo, issue.number, "open"))?.url : undefined;
     if (next.mode === "change-request" && !prUrl) {
       if (stageOf(now) === "review") return;
       if (["inspecting", "accepting"].includes(stageOf(now)!)) next = { phase: "accept", mode: "new" };
@@ -1095,9 +1102,10 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
       extra = `${inspect ? "Review" : "Abnahme"}-Runde: ${reworks + 1}${reworks >= cfg.maxReworks ? ` (letzte Runde: keine Rückgabe mehr. Bestanden → ${inspect ? "passed" : "accepted"}, sonst unresolved)` : ""}`;
       if (inspect && inspection.last) extra += `\n- Zuletzt begutachteter Stand: ${inspection.last}. Neu ist, ohne die Änderungen vom Standard-Branch: \`git log -p --remerge-diff ${inspection.last}..HEAD --not "origin/$FACTORY_DEFAULT_BRANCH"\``;
     }
-    if (conflict) {
+    const known = conflict && readConflict(cfg, repo, issue.number);
+    if (conflict && known && !(known.open && known.tried === conflict.base)) {
       await comment(repo, issue.number, "notice", `### 🔀 Der Pull Request kollidiert mit dem Standard-Branch\n\nDie Factory arbeitet ihn jetzt ein und löst den Konflikt. Danach wird der neue Stand wieder geprüft. Bitte warte mit Review und Merge, bis das Issue wieder in „Review“ steht.`);
-      writeConflict(cfg, repo, issue.number, { ...readConflict(cfg, repo, issue.number), tried: conflict.base, open: true });
+      writeConflict(cfg, repo, issue.number, { ...known, tried: conflict.base, open: true });
     }
     // Prüfung, Rückgabe und Wiederholung lassen den Zähler stehen, ein Wunsch im Ruhezustand setzt ihn zurück
     await launch(cfg, repo, now, next.phase, next.mode, prUrl, extra, next.auto ?? (next.mode === "change-request" && stageOf(now) !== "working" ? 0 : saved.auto), sha);

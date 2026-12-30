@@ -101,7 +101,7 @@ Gilt am Ende jedes Baus und im Modus „Merge-Konflikt“. Einmal je Lauf, vor d
 4. Den `install`-Befehl aus `.factory/setup.json` erneut ausführen, Abhängigkeiten können sich geändert haben. Danach die Tests zu den Dateien, die beide Seiten geändert haben: Auch ohne Textkonflikt kann etwas brechen.
 5. Nenne im PR und bei `built` jede Datei mit Konflikt und in einem Satz, wie du ihn gelöst hast.
 
-**Modus „Merge-Konflikt“:** nur diese Schritte, dann `factory-verify`, pushen, PR-Text ergänzen, `built` mit derselben PR-URL. Architektur, `qa` und Verbesserungen am Code entfallen. Geändert wird nur, was das Zusammenführen verlangt.
+**Modus „Merge-Konflikt“:** nur diese Schritte, dann der volle Prüflauf wie bei jedem Bau (E2E-Suite außerhalb von `checks`, falls vorgesehen, und `factory-verify`), pushen, PR-Text ergänzen, `built` mit derselben PR-URL. Architektur, `qa` und Verbesserungen am Code entfallen. Geändert wird nur, was das Zusammenführen verlangt.
 
 ## E2E-Test schon auf dem Standard-Branch rot
 

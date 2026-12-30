@@ -385,6 +385,7 @@ let openPr = false;
 let mergeable = "MERGEABLE";
 let baseSha = ""; // Stand des Standard-Branches, leer = wie der Job-Branch
 let behindBy = 0;
+let compareErrors = 0; // so viele Vergleiche scheitern
 let commentError = "";
 let dockerError = "";
 let exited: any = null; // ein beendeter Container für tick
@@ -406,7 +407,7 @@ let viewed: any = null; // Stand des Issues beim Nachladen, sonst wie in der Lis
     if (cmd[0] === "gh" && cmd[1] === "pr" && cmd[2] === "diff") out = "src/app/page.tsx\n";
     if (cmd[0] === "docker" && cmd[1] === "ps" && cmd.includes("label=software-factory=1") && exited) out = "sf-a-b-7\n";
     if (cmd[0] === "docker" && cmd[1] === "inspect" && exited) out = JSON.stringify([exited]);
-    const err = cmd[1] === "issue" && cmd[2] === "comment" ? commentError : cmd[0] === "docker" && cmd[1] === "run" ? dockerError : path.includes("/git/ref/heads/factory/") ? refError : path.includes("/contents/.factory/setup.json") ? setupError : cmd[1] === "issue" && cmd[2] === "edit" ? labelError : "";
+    const err = cmd[1] === "issue" && cmd[2] === "comment" ? commentError : cmd[0] === "docker" && cmd[1] === "run" ? dockerError : path.includes("/compare/") && compareErrors > 0 && compareErrors-- ? "HTTP 502" : path.includes("/git/ref/heads/factory/") ? refError : path.includes("/contents/.factory/setup.json") ? setupError : cmd[1] === "issue" && cmd[2] === "edit" ? labelError : "";
     return {
       stdout: new Blob([out]).stream(), stderr: new Blob([err]).stream(), kill() {},
       exited: (async () => { if (opts.stdin instanceof Blob) call.stdin = await opts.stdin.text(); return err ? 1 : 0; })(),
@@ -1127,6 +1128,36 @@ test("Konflikt: von außen beendet startet derselbe Lauf einmal neu", () => imKo
   await start(c, "review", "B", [FERTIG]);
   assert.equal((await finishRun("build", {}, 143, undefined, undefined, "B", c, "conflict")).metric.status, "aborted");
   assert.match((await start(c, "working", "B", [FERTIG, k("6", "<!-- software-factory:notice -->")])).run!, /sf\.mode=conflict/);
+  assert.match(auftrag(c), /Der offene PR https:\/\/x\/pull\/1 /);
+}));
+
+test("Konflikt: scheitert der Start an GitHub, holt ihn der nächste Durchlauf nach, mit nur einem Hinweis", () => imKonflikt(async () => {
+  const c = cfg(KONFLIKT);
+  let hinweise = 0;
+  const lauf = async () => { const r = await start(c, "review", "B", [FERTIG]); if (/kollidiert/.test(r.comment)) hinweise++; return r; };
+  labelError = "HTTP 502";
+  try { for (let i = 0; i < 3; i++) assert.equal((await lauf()).run, undefined); } finally { labelError = ""; }
+  assert.match((await lauf()).run!, /sf\.mode=conflict/);
+  assert.equal(hinweise, 1);
+}));
+
+test("Konflikt: eine kurze Störung beim Vergleich verwirft den Bau nicht, eine dauerhafte schon", () => imKonflikt(async () => {
+  for (const [fehler, erwartet] of [[2, "accepting"], [3, "failed"]] as const) {
+    const c = cfg(KONFLIKT);
+    await start(c, "review", "B", [FERTIG]);
+    compareErrors = fehler;
+    try { assert.equal((await finishRun("build", GRUEN, 0, undefined, undefined, "B", c, "conflict")).metric.status, erwartet); } finally { compareErrors = 0; }
+  }
+}));
+
+test("Konflikt: eine neue Prüfung vergisst den alten, eine unlesbare Festlegung startet nichts", () => imKonflikt(async () => {
+  const c = cfg(KONFLIKT);
+  await start(c, "review", "B", [FERTIG]);
+  assert.equal(konflikt(c).open, true);
+  await start(c, "new", "B");
+  assert.equal(konflikt(c), null);
+  writeFileSync(join(c.dataDir, "state", "a__b__7.workflow.json"), "{kaputt");
+  assert.equal((await start(c, "review", "B", [FERTIG])).run, undefined);
 }));
 
 test("Folge-Review: Der Auftrag zeigt nur Eigenes, nicht was vom Standard-Branch dazukam", () => mitPr(async () => {
@@ -1149,6 +1180,13 @@ test("Folge-Review: Der Auftrag zeigt nur Eigenes, nicht was vom Standard-Branch
   assert.match(zeigt, /\+aufgeloest/);
   assert.doesNotMatch(zeigt, /diff --git a\/anderes/);
 }));
+
+test("Statistik: lässt sie sich nicht schreiben, wird der Lauf trotzdem abgeschlossen", async () => {
+  const c = cfg();
+  mkdirSync(join(c.dataDir, "metrics.jsonl")); // wie eine volle Platte: Schreiben scheitert
+  await assert.rejects(finishRun("build", {}, 143, undefined, undefined, "B", c)); // nur die Testhilfe liest die Datei
+  assert.ok(calls.some((x) => x.cmd[0] === "docker" && x.cmd[1] === "rm"));
+});
 
 test("Beide Playbooks erklären das Einarbeiten gleich, der Abschluss von pocock verweist darauf", () => {
   const lies = (p: string) => readFileSync(join(import.meta.dirname, "..", p), "utf8");
