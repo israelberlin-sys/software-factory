@@ -5,7 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { rmSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync, lstatSync } from "node:fs";
+import { existsSync, rmSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync, lstatSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -451,6 +451,7 @@ let changed: { filename: string; previous_filename?: string }[] = [];
 let setupError = "";
 let openIssues: any[] = [];
 let labelError = "";
+let viewError = "";
 let refError = "";
 let openPr = false;
 let mergeable = "MERGEABLE";
@@ -514,7 +515,7 @@ let viewed: any = null; // Stand des Issues beim Nachladen, sonst wie in der Lis
       if (cmd[1] === "rm") previewBox = null;
     }
     const mergeErr = api.endsWith("/merges") ? updateError : /\/pulls\/1\/merge$/.test(api) ? mergeError : api.endsWith("/contents/.github/workflows") && !workflows ? "Not Found (HTTP 404)" : "";
-    const err = mergeErr || (typeof need === "string" ? need : "") || ((cmd[1] === "issue" || cmd[1] === "pr") && cmd[2] === "comment" ? commentError : cmd[0] === "docker" && cmd[1] === "run" ? dockerError : path.includes("/compare/") && compareErrors > 0 && compareErrors-- ? "HTTP 502" : path.includes("/git/ref/heads/factory/") ? refError : path.includes("/contents/.factory/setup.json") ? setupError : cmd[1] === "issue" && cmd[2] === "edit" ? labelError : "");
+    const err = mergeErr || (typeof need === "string" ? need : "") || ((cmd[1] === "issue" || cmd[1] === "pr") && cmd[2] === "comment" ? commentError : cmd[0] === "docker" && cmd[1] === "run" ? dockerError : path.includes("/compare/") && compareErrors > 0 && compareErrors-- ? "HTTP 502" : path.includes("/git/ref/heads/factory/") ? refError : path.includes("/contents/.factory/setup.json") ? setupError : cmd[1] === "issue" && cmd[2] === "edit" ? labelError : cmd[1] === "issue" && cmd[2] === "view" ? viewError : "");
     return {
       stdout: new Blob([out]).stream(), stderr: new Blob([err]).stream(), kill() {},
       exited: (async () => { if (opts.stdin instanceof Blob) call.stdin = await opts.stdin.text(); return err ? 1 : 0; })(),
@@ -1028,6 +1029,7 @@ for (const [phase, stage, mode, comments] of [
     const neu = await start(c, stage, "B", [...comments]);
     assert.match(neu.run!, new RegExp(`PHASE=${phase}`));
     if (phase === "build") assert.match(neu.run!, new RegExp(`sf\\.mode=${mode} `));
+    assert.match(neu.run!, / --init /); // sonst endet ein gestoppter Container mit 137 statt 143 und gilt als Fehler
     assert.match(auftrag(c), /vorige Lauf wurde beendet/);
     if (mode === "change-request") assert.equal(JSON.parse(readFileSync(join(c.dataDir, "state", "a__b__7.json"), "utf8")).auto, 2);
     const zwei = await finishRun(phase, {}, 143, undefined, undefined, "B", c, mode);
@@ -1066,6 +1068,23 @@ test("GitHub-Störung beim Auswerten startet keinen neuen Lauf, der Grund kommt 
       assert.match((await start(c, "failed", "B")).comment, /failed:build -->[\s\S]*kein Ergebnis/);
     } finally { exited = null; labelError = commentError = ""; }
   }
+});
+
+test("Abbruch und GitHub nicht erreichbar (Server-Neustart): danach genau ein Neustart, ohne Kommentar", async () => {
+  const c = cfg();
+  mkdirSync(join(c.dataDir, "jobs", "a__b__7"), { recursive: true });
+  exited = { Config: { Labels: { "sf.repo": "a/b", "sf.issue": "7", "sf.phase": "build", "sf.mode": "new" } }, State: { Running: false, StartedAt: "2026-11-11T10:00:00Z", FinishedAt: "2026-11-11T10:05:00Z", ExitCode: 143 } };
+  const state = join(c.dataDir, "state", "a__b__7.json");
+  try {
+    viewError = "gestört";
+    for (let i = 0; i < 3; i++) assert.equal((await start(c, "working", "B")).run, undefined);
+    assert.equal(existsSync(state) && JSON.parse(readFileSync(state, "utf8")).lostRetries, false); // der eine Neustart ist noch frei
+    viewError = "";
+    const neu = await start(c, "working", "B");
+    assert.match(neu.run!, /PHASE=build/);
+    assert.equal(neu.comment, "");
+    assert.equal(JSON.parse(readFileSync(state, "utf8")).lostRetries, 1);
+  } finally { exited = null; viewError = ""; }
 });
 
 test("Scheitert der Start nach einem Abbruch, erfährt es der Mensch", async () => {
