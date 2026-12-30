@@ -36,5 +36,5 @@ Use [template.md](template.md):
 - **Decision Log** with alternative considered + trade-off
 
 ## After Saving
-- `features/INDEX.md` status → `Architected`
+- Do not touch `features/INDEX.md`: the status lives on the issue and the board
 - Commit: `docs(<PROJ-ID>): Architektur für <name> (#<issue-nr>)`

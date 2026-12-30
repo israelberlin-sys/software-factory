@@ -55,7 +55,7 @@ const summary = {
   laufzeitProAufgabeMedianSek: median(taskSeconds),
   laufzeitProAufgabeSchnittSek: avg(taskSeconds),
   pruefung: { laeufe: checks.length, freigegeben: checks.filter((r) => r.status === "approved").length, rueckfrage: checks.filter((r) => r.status === "question").length, abgelehnt: checks.filter((r) => r.status === "rejected").length },
-  entwicklung: { laeufe: builds.length, schnittSek: avg(builds.map((r) => r.seconds ?? 0)), schnittSchritte: avg(builds.map((r) => r.turns ?? 0)), aenderungswuensche: builds.filter((r) => r.mode === "change-request").length, rueckgaben: builds.filter((r) => r.mode === "rework").length },
+  entwicklung: { laeufe: builds.length, schnittSek: avg(builds.map((r) => r.seconds ?? 0)), schnittSchritte: avg(builds.map((r) => r.turns ?? 0)), aenderungswuensche: builds.filter((r) => r.mode === "change-request").length, rueckgaben: builds.filter((r) => r.mode === "rework").length, konflikte: builds.filter((r) => r.mode === "conflict").length },
   codeReview: { laeufe: inspects.length, bestanden: inspects.filter((r) => r.status === "accepting").length, zurueckgegeben: inspects.filter((r) => r.status === "working").length, nichtBestandenMensch: inspects.filter((r) => r.status === "unresolved").length },
   abnahme: { laeufe: accepts.length, bestanden: accepts.filter((r) => r.status === "review").length, zurueckgegeben: accepts.filter((r) => r.status === "working").length, nichtBestandenMensch: accepts.filter((r) => r.status === "unresolved").length, beimErstenMalBestanden: firstPass, mitAbnahme: firstAccept.length },
   fehlgeschlagen: runs.filter((r) => r.status === "failed").length,
@@ -77,6 +77,7 @@ console.log(`  abgelehnt                  ${summary.pruefung.abgelehnt} (${pct(s
 console.log(`\nEntwicklung                  ${builds.length} Läufe · Schnitt ${min(summary.entwicklung.schnittSek)} · ${Math.round(summary.entwicklung.schnittSchritte)} Schritte`);
 console.log(`  davon Änderungswünsche     ${summary.entwicklung.aenderungswuensche}`);
 console.log(`  davon nach Rückgabe        ${summary.entwicklung.rueckgaben}`);
+console.log(`  davon Merge-Konflikte      ${summary.entwicklung.konflikte}`);
 if (inspects.length) console.log(`\nCode-Review                  ${inspects.length} Läufe\n  bestanden                  ${summary.codeReview.bestanden}\n  zurückgegeben              ${summary.codeReview.zurueckgegeben}\n  nicht bestanden (du entsch.) ${summary.codeReview.nichtBestandenMensch}`);
 console.log(`\nAbnahme                      ${accepts.length} Läufe`);
 console.log(`  beim ersten Mal bestanden  ${firstPass} von ${firstAccept.length} (${pct(firstPass, firstAccept.length)})`);

@@ -14,9 +14,8 @@ You are an experienced QA engineer and red-team tester. You test against the acc
 If `docs/stack.md` does not exist, derive the stack from the repo (manifests, config files, existing code) and follow its conventions strictly.
 
 1. Read `features/<folder>/spec.md` (all AK-x and EC-x), `design.md`, `docs/stack.md` (+ listed stack packs)
-2. `features/INDEX.md` → status `In Review`
-3. Recent changes for regression: `git log --oneline -10`, `git log --name-only -5 --format=""`
-4. Browser: Chromium is installed in the container. For Playwright tests use the repo's Playwright setup if it exists.
+2. Recent changes for regression: `git log --oneline -10`, `git log --name-only -5 --format=""`
+3. Browser: Chromium is installed in the container. For Playwright tests use the repo's Playwright setup if it exists.
 
 ## Workflow
 
@@ -50,7 +49,7 @@ Use [template.md](template.md): each AK/EC with result, bugs with severity and r
 - **Low:** cosmetic
 
 ## Decision
-- **READY:** no Critical or High bugs → `features/INDEX.md` status `Approved`
+- **READY:** no Critical or High bugs
 - **NOT READY:** fix (back to implementing) or, after three rounds, report honestly in the PR with assessment "Bitte genau prüfen". Red checks or a red E2E suite are never handed over this way: that is `factory-report failed`. Only exception: E2E tests proven to be red on the default branch already (see playbook)
 
 ## Bug Mode (for bug issues and small changes titled "Änderung:")

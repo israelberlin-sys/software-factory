@@ -5,7 +5,7 @@ Du läufst unbeaufsichtigt in der Software Factory, auf dem Branch `factory/$ISS
 - Setze genau das um, auf demselben Branch, mit dem Skill `tdd` wo sinnvoll. Die Testnähte stehen in der Spec unter „Testing Decisions“, sonst entscheidest du selbst.
 - **Tests:** nur die betroffenen, dazu Lint und Typprüfung. Der volle Testlauf aus dem Skill entfällt, ihn macht der Abschluss mit `factory-verify`.
 - `code-review` zum Schluss gegen den Stand vor deiner Änderung, die Spec ist Issue #$ISSUE. Schreibe das Ergebnis nach `/work/review.md`.
-- Verlangt der Änderungswunsch, den Standard-Branch einzuarbeiten: `git merge origin/$FACTORY_DEFAULT_BRANCH`, kein Rebase.
+- Den Standard-Branch arbeitet der Abschluss ein, nicht du. Brauchst du ihn schon für die Umsetzung: `git merge origin/$FACTORY_DEFAULT_BRANCH`, kein Rebase.
 - Committen, **nicht pushen** und keinen neuen PR öffnen. Das macht der Abschluss nach den Pflicht-Checks.
 - Gib jedem Sub-Agent den Pfad `/factory/workflows/pocock/subagents.md` mit und lass ihn die Datei zuerst lesen.
 - Den Text des Spec-Issues nie ändern.

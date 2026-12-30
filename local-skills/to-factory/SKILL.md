@@ -47,6 +47,6 @@ Die Spec ist dann das Issue selbst und läuft über den Workflow `pocock`. Die S
      _Die Spec ist der Vertrag. Die Factory baut danach und meldet sich hier bei Fragen._
      ```
    - Befehl: `gh issue create --label factory --title "…" --body-file <datei>`
-   - `features/INDEX.md` hier **nicht** ändern. Den Status pflegt ab jetzt die Factory in ihrem Branch.
+   - `features/INDEX.md` hier **nicht** ändern. Der Status bleibt `Planned`, den Stand zeigen ab jetzt Issue und Board.
 
 5. **Rückmeldung an den Nutzer:** Issue-Link und der Hinweis, dass die Factory es innerhalb einer Minute übernimmt. Fortschritt über die Labels am Issue bzw. das Board.

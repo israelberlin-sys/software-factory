@@ -30,6 +30,8 @@ export type Config = {
   maxReworks: number;
   /** Modell für das Code-Review zwischen Bau und Abnahme, z. B. "opus". Leer = kein Code-Review. */
   inspectModel?: string;
+  /** Kollidiert ein PR im Review mit dem Standard-Branch, löst ein Bau-Lauf den Konflikt. Standard: aus */
+  resolveConflicts?: boolean;
   /** GitHub-Nutzer, deren Kommentare die Factory als Antwort oder Änderungswunsch annimmt (zusätzlich zum eigenen Login) */
   allowedUsers?: string[];
   project?: { owner: string; number: number };
@@ -48,7 +50,7 @@ type Phase = "check" | "build" | "inspect" | "accept";
 const PHASE_NAME: Record<Phase, string> = { check: "Prüfung", build: "Bau", inspect: "Code-Review", accept: "Abnahme" };
 /** Status, solange die Phase läuft */
 const PHASE_STAGE: Record<Phase, string> = { check: "checking", build: "working", inspect: "inspecting", accept: "accepting" };
-type Mode = "new" | "answer" | "change-request" | "retry" | "rework";
+type Mode = "new" | "answer" | "change-request" | "retry" | "rework" | "conflict";
 
 const CONFIG_PATH = process.env.FACTORY_CONFIG ?? "/etc/software-factory/config.json";
 const MARK = "<!-- software-factory:";
@@ -199,6 +201,19 @@ type Inspection = { passed?: string; last?: string };
 const inspectionFile = (cfg: Config, repo: string, n: number) => join(cfg.dataDir, "state", `${repo.replace("/", "__")}__${n}.inspect.json`);
 function readInspection(cfg: Config, repo: string, n: number): Inspection {
   try { return JSON.parse(readFileSync(inspectionFile(cfg, repo, n), "utf8")); } catch { return {}; }
+}
+/**
+ * Konflikte mit dem Standard-Branch: `tried` = Stand, für den schon ein Lauf gestartet ist. `open` = er ist noch nicht eingearbeitet.
+ * `unresolved` = Code-Review oder Abnahme endeten ungelöst: Ein Konflikt-Lauf ließe die Runden von vorn beginnen, hier entscheidet der Mensch.
+ */
+type Conflict = { tried?: string; open?: boolean; unresolved?: boolean };
+const conflictFile = (cfg: Config, repo: string, n: number) => join(cfg.dataDir, "state", `${repo.replace("/", "__")}__${n}.conflict.json`);
+function readConflict(cfg: Config, repo: string, n: number): Conflict {
+  try { return JSON.parse(readFileSync(conflictFile(cfg, repo, n), "utf8")); } catch { return {}; }
+}
+function writeConflict(cfg: Config, repo: string, n: number, c: Conflict) {
+  mkdirSync(join(cfg.dataDir, "state"), { recursive: true });
+  writeFileSync(conflictFile(cfg, repo, n), JSON.stringify(c));
 }
 const hash = (text: string) => createHash("sha256").update(text).digest("hex");
 function readPin(cfg: Config, repo: string, n: number): Pin | "unlesbar" | null {
@@ -417,6 +432,7 @@ export function buildPrompt(cfg: Config, repo: string, issue: Issue, phase: Phas
     answer: "Fortsetzung nach einer Antwort des Menschen (siehe letzte Kommentare)",
     "change-request": `Änderungswunsch zum offenen PR ${prUrl ?? ""} (siehe letzte Kommentare). Arbeite auf demselben Branch weiter, keinen neuen PR öffnen.`,
     retry: "Erneuter Versuch nach einem Fehler (siehe letzte Kommentare für Hinweise)",
+    conflict: `Merge-Konflikt: Der offene PR ${prUrl ?? ""} lässt sich nicht mehr mergen. Arbeite nur den Standard-Branch ein und löse den Konflikt (Playbook, Abschnitt „Standard-Branch einarbeiten“). Sonst nichts ändern, keinen neuen PR öffnen.`,
     rework: `Rückgabe an die Entwicklung: Behebe die Befunde aus dem letzten Kommentar „… nicht bestanden, zurück in die Entwicklung" (Code-Review oder Abnahme) am offenen PR ${prUrl ?? ""}.`,
   };
   // Kommentare von nicht berechtigten Personen bekommt der Agent nicht zu sehen
@@ -433,7 +449,7 @@ export function buildPrompt(cfg: Config, repo: string, issue: Issue, phase: Phas
     : phase === "build"
       ? cfg.workflow === "pocock"
         ? `Phase **Bau**: Die Prüfung ist bestanden (siehe Verlauf). Die Factory steuert die Schritte; was jetzt zu tun ist, steht in den Anweisungen zu diesem Schritt.`
-        : `Phase **Bau**: Die Prüfung ist bestanden (siehe Verlauf). Beginne mit \`factory-report architecture "..."\` (bei Änderungswunsch oder Rückgabe direkt mit implementing). Ende mit built.`
+        : `Phase **Bau**: Die Prüfung ist bestanden (siehe Verlauf). Beginne mit \`factory-report architecture "..."\` (bei Änderungswunsch, Rückgabe oder Merge-Konflikt direkt mit implementing). Ende mit built.`
       : `Phase **Abnahme**: Du bist der unabhängige Prüfer für den PR ${prUrl ?? ""}. Ende mit accepted, rework oder (nur in der letzten Runde) unresolved.`;
   return [
     `# Auftrag`,
@@ -475,6 +491,8 @@ async function launch(cfg: Config, repo: string, issue: Issue, phase: Phase, mod
   const state = getState(cfg, repo, issue.number);
   const resumed = !!state.relaunch && stageOf(issue) === "working"; // derselbe Bau noch einmal
   if (state.relaunch) extra = [extra, "Der vorige Lauf wurde beendet, bevor er ein Ergebnis gemeldet hat. Sein Stand liegt noch unter /work. Beende Prozesse nur über die gemerkte PID, sonst triffst du auch dich selbst."].filter(Boolean).join("\n- ");
+  const conflict = readConflict(cfg, repo, issue.number);
+  if (phase === "build" && conflict.open) extra = [extra, `Der Standard-Branch muss eingearbeitet sein, mindestens bis \`${conflict.tried}\`. Ohne ihn nimmt der Runner den Bau nicht an.`].filter(Boolean).join("\n- ");
   // Vor dem ersten Lauf ist nichts „neu“: Alle Kommentare gehören zum Auftrag
   const fresh = lastFactoryMarker(issue) ? [...new Set([...(state.fresh ?? []), ...unseenComments(cfg, issue, state).flatMap((c) => c.id ?? [])])] : [];
   // Ein Wunsch, der trotzdem in die Abnahme läuft (Obergrenze, kein offener PR), bleibt offen
@@ -488,7 +506,7 @@ async function launch(cfg: Config, repo: string, issue: Issue, phase: Phase, mod
   chownSync(dir, CONTAINER_UID, CONTAINER_UID);
   // Einstieg in image/pocock-build.sh. Bei Antwort und Wiederholung bleibt der Schritt stehen, bei dem der letzte Bau aufhörte.
   if (workflow === "pocock" && phase === "build" && !resumed && !["answer", "retry"].includes(mode))
-    writeJobFile(join(dir, "pocock-step"), mode === "new" ? "tickets" : "change");
+    writeJobFile(join(dir, "pocock-step"), mode === "new" ? "tickets" : mode === "conflict" ? "finish" : "change");
   if (workflow === "pocock" && changed) {
     log("job:refused", { repo, issue: issue.number, phase, reason: "Spec-Issue geändert" });
     await setStage(repo, issue, "failed");
@@ -505,7 +523,7 @@ async function launch(cfg: Config, repo: string, issue: Issue, phase: Phase, mod
   }
   const status = PHASE_STAGE[phase];
   // Neue Prüfung, vielleicht neue Spec: Der alte Nachweis und sein Delta gelten nicht mehr
-  if (phase === "check") rmSync(inspectionFile(cfg, repo, issue.number), { force: true });
+  if (phase === "check") for (const file of [inspectionFile, conflictFile]) rmSync(file(cfg, repo, issue.number), { force: true });
   // Testszenarien liegen außerhalb des Repos: Prüfung schreibt sie, Abnahme liest sie. Bau und Code-Review sehen sie nie, dessen Befunde gehen an den Bau
   const scen = scenarioDir(cfg, repo, issue.number);
   mkdirSync(scen, { recursive: true });
@@ -536,6 +554,27 @@ async function launch(cfg: Config, repo: string, issue: Issue, phase: Phase, mod
   log("job:started", { repo, issue: issue.number, phase, mode, workflow: cfg.workflow, container: name });
 }
 
+/** Stand des Standard-Branches. Über die SHA lesen: Ein gleichnamiger Tag darf den Vergleichsstand nicht verschieben. */
+async function baseHead(repo: string, branch?: string): Promise<string> {
+  branch ??= JSON.parse(await gh(["api", `repos/${repo}`])).default_branch;
+  const base = (await gh(["api", `repos/${repo}/git/ref/heads/${branch}`, "--jq", ".object.sha"])).trim();
+  if (!base) throw new Error("Standard-Branch nicht gefunden");
+  return base;
+}
+
+/** Ist der Stand `base` des Standard-Branches im Job-Branch enthalten? Alles Unklare ist ein Fehler. */
+async function mergedProblem(repo: string, base: string, head: string): Promise<string | null> {
+  for (let i = 1; ; i++) {
+    try {
+      const { behind_by } = JSON.parse(await gh(["api", `repos/${repo}/compare/${base}...${head}`]));
+      return behind_by === 0 ? null : `Der Standard-Branch ist nicht eingearbeitet, es fehlt der Stand \`${base}\`.`;
+    } catch (e) {
+      if (i === 3) return `Ob der Standard-Branch eingearbeitet ist, ließ sich nicht prüfen: ${redact(String(e)).slice(0, 300)}`;
+      await new Promise((r) => setTimeout(r, Number(process.env.FACTORY_RETRY_MS ?? 10_000)));
+    }
+  }
+}
+
 /**
  * Geschützte Pfade: `protected` (reguläre Ausdrücke) in .factory/setup.json auf dem Standard-Branch.
  * Der geprüfte Branch kann die Liste nicht ändern. Alles Unklare ist ein Fehler.
@@ -543,9 +582,7 @@ async function launch(cfg: Config, repo: string, issue: Issue, phase: Phase, mod
 async function protectedProblem(repo: string, head: string): Promise<string | null> {
   try {
     const info = JSON.parse(await gh(["api", `repos/${repo}`]));
-    // Über die SHA des Branches lesen: Ein gleichnamiger Tag darf den Vergleichsstand nicht verschieben
-    const base = (await gh(["api", `repos/${repo}/git/ref/heads/${info.default_branch}`, "--jq", ".object.sha"])).trim();
-    if (!base) throw new Error("Standard-Branch nicht gefunden");
+    const base = await baseHead(repo, info.default_branch);
     let setup: any = {};
     try {
       const file = JSON.parse(await gh(["api", `repos/${repo}/contents/.factory/setup.json?ref=${base}`]));
@@ -591,7 +628,7 @@ async function checkAccepted(repo: string, issue: number, sha?: string): Promise
 }
 
 /** Nach einem Bau-Lauf: Sind die Pflicht-Checks auf genau dem gepushten Stand grün und ist die Spec unverändert? */
-async function checkBuild(repo: string, issue: number, dir: string, prUrl?: string): Promise<string | null> {
+async function checkBuild(repo: string, issue: number, dir: string, prUrl?: string, base?: string): Promise<string | null> {
   const verify = readJobJson(join(dir, "verify.json"));
   if (!verify || verify.ok !== true || !Array.isArray(verify.results) || verify.results.length === 0) {
     return "Die Pflicht-Checks wurden nicht ausgeführt oder sind nicht grün (`factory-verify`).";
@@ -600,7 +637,7 @@ async function checkBuild(repo: string, issue: number, dir: string, prUrl?: stri
   if ("problem" in branch) return branch.problem;
   const { head } = branch;
   if (verify.sha !== head) return `Die Checks liefen auf \`${String(verify.sha).slice(0, 7)}\`, gepusht ist aber \`${head.slice(0, 7)}\`. Nach dem letzten Commit muss \`factory-verify\` erneut laufen.`;
-  const blocked = await protectedProblem(repo, head);
+  const blocked = (base && await mergedProblem(repo, base, head)) || await protectedProblem(repo, head);
   if (blocked) return blocked;
   if (prUrl) {
     try {
@@ -642,7 +679,9 @@ async function finish(cfg: Config, c: Container, reason?: string) {
   let retryPhase = c.phase; // womit es nach einem Kommentar des Menschen weitergeht
   if (!problem && !(status.status && endStates[c.phase].includes(status.status))) problem = "Der Lauf hat kein Ergebnis gemeldet.";
   if (!problem && (c.exitCode !== 0 || result.is_error)) problem = `Claude Code wurde mit einem Fehler beendet (Exit-Code ${c.exitCode}).`;
-  if (!problem && c.phase === "build" && status.status === "accepting") problem = await checkBuild(c.repo, c.issue, dir, status.pr);
+  // Auch eine Wiederholung nach einem Fehler muss den Konflikt gelöst haben
+  const conflict = readConflict(cfg, c.repo, c.issue);
+  if (!problem && c.phase === "build" && status.status === "accepting") problem = await checkBuild(c.repo, c.issue, dir, status.pr, conflict.open ? conflict.tried : undefined);
   if (!problem && c.phase === "inspect" && status.status === "review" && !status.unresolved) problem = "Das Code-Review kann die Abnahme nicht überspringen.";
   if (!problem && ((c.phase === "accept" && status.status === "review") || (c.phase === "inspect" && ["accepting", "review"].includes(status.status!))))
     problem = await checkAccepted(c.repo, c.issue, c.sha);
@@ -675,28 +714,6 @@ async function finish(cfg: Config, c: Container, reason?: string) {
     turns: result.num_turns ?? null, costUsd: result.total_cost_usd ?? null,
   });
   const errTail = redact(readJobFile(join(dir, "claude.err"), 1500) ?? "");
-  // Kurze Zusammenfassung des Laufs dauerhaft festhalten: Grundlage für den Verbesserungs-Lauf
-  try {
-    const runsDir = join(cfg.dataDir, "runs");
-    mkdirSync(runsDir, { recursive: true });
-    writeFileSync(join(runsDir, `${new Date().toISOString().replace(/[:.]/g, "-")}__${c.repo.replace("/", "__")}__${c.issue}__${c.phase}.json`), JSON.stringify({
-      repo: c.repo, issue: c.issue, phase: c.phase, mode: c.mode, workflow, exitCode: c.exitCode,
-      status: metricStatus, problem, reported: status,
-      result: typeof result.result === "string" ? redact(result.result.slice(0, 4000)) : null,
-      turns: result.num_turns ?? null, costUsd: result.total_cost_usd ?? null, errTail,
-      ...(noResult ? { lastCommands: lastCommands(tail) } : {}),
-    }, null, 2));
-  } catch (e) { log("runs:error", { error: String(e) }); }
-  // Dauerhaft festhalten, auch nach dem Aufräumen: Grundlage für factory-stats
-  const checks = readJobJson(join(dir, "verify.json"))?.results;
-  const seconds = Math.max(0, Math.round((Date.parse(c.finishedAt) - Date.parse(c.startedAt)) / 1000));
-  appendFileSync(join(cfg.dataDir, "metrics.jsonl"), JSON.stringify({
-    t: new Date().toISOString(), repo: c.repo, issue: c.issue, phase: c.phase, mode: c.mode, workflow,
-    status: metricStatus, exitCode: c.exitCode, seconds: Number.isFinite(seconds) ? seconds : null,
-    turns: result.num_turns ?? null, costUsd: result.total_cost_usd ?? null, model: modelFor(cfg, c.phase),
-    ...(Array.isArray(checks) ? { checks: checks.map((r: any) => ({ name: r?.name, exit: r?.exit, seconds: r?.seconds })) } : {}),
-  }) + "\n");
-
   if (aborted) {
     // Das Label bleibt stehen, der nächste Durchlauf startet dieselbe Phase
     setState(cfg, c.repo, c.issue, { ...state, lostRetries: 1, relaunch: c.mode as Mode });
@@ -705,6 +722,8 @@ async function finish(cfg: Config, c: Container, reason?: string) {
       mkdirSync(join(cfg.dataDir, "state"), { recursive: true });
       writeFileSync(inspectionFile(cfg, c.repo, c.issue), JSON.stringify({ last: c.sha, ...(status.status === "accepting" ? { passed: c.sha } : {}) } satisfies Inspection));
     }
+    if (c.phase === "build" && status.status === "accepting" && conflict.open) writeConflict(cfg, c.repo, c.issue, { ...conflict, open: false });
+    if (status.status === "review") writeConflict(cfg, c.repo, c.issue, { ...conflict, unresolved: !!status.unresolved });
     // Nach einer Rückfrage sind die neuen Kommentare noch nicht umgesetzt
     setState(cfg, c.repo, c.issue, { seen: state.seen, fresh: status.status === "question" ? state.fresh : undefined, auto: state.auto });
   } else {
@@ -721,6 +740,31 @@ async function finish(cfg: Config, c: Container, reason?: string) {
     // Erst jetzt: Scheitert vorher ein Aufruf, wertet der nächste Durchlauf denselben Container noch einmal aus
     setState(cfg, c.repo, c.issue, { seen: state.seen, fresh: state.fresh, auto: state.auto });
   }
+  // Ab hier scheitert kein GitHub-Aufruf mehr: So zählt ein Lauf nur einmal, auch wenn eine Störung die Auswertung wiederholt
+  // Kurze Zusammenfassung des Laufs dauerhaft festhalten: Grundlage für den Verbesserungs-Lauf
+  try {
+    const runsDir = join(cfg.dataDir, "runs");
+    mkdirSync(runsDir, { recursive: true });
+    writeFileSync(join(runsDir, `${new Date().toISOString().replace(/[:.]/g, "-")}__${c.repo.replace("/", "__")}__${c.issue}__${c.phase}.json`), JSON.stringify({
+      repo: c.repo, issue: c.issue, phase: c.phase, mode: c.mode, workflow, exitCode: c.exitCode,
+      status: metricStatus, problem, reported: status,
+      result: typeof result.result === "string" ? redact(result.result.slice(0, 4000)) : null,
+      turns: result.num_turns ?? null, costUsd: result.total_cost_usd ?? null, errTail,
+      ...(noResult ? { lastCommands: lastCommands(tail) } : {}),
+    }, null, 2));
+  } catch (e) { log("runs:error", { error: String(e) }); }
+  // Dauerhaft festhalten, auch nach dem Aufräumen: Grundlage für factory-stats
+  const checks = readJobJson(join(dir, "verify.json"))?.results;
+  const seconds = Math.max(0, Math.round((Date.parse(c.finishedAt) - Date.parse(c.startedAt)) / 1000));
+  // Scheitert das Schreiben, darf es den Abschluss nicht aufhalten: Der Lauf ist schon gemeldet
+  try {
+    appendFileSync(join(cfg.dataDir, "metrics.jsonl"), JSON.stringify({
+      t: new Date().toISOString(), repo: c.repo, issue: c.issue, phase: c.phase, mode: c.mode, workflow,
+      status: metricStatus, exitCode: c.exitCode, seconds: Number.isFinite(seconds) ? seconds : null,
+      turns: result.num_turns ?? null, costUsd: result.total_cost_usd ?? null, model: modelFor(cfg, c.phase),
+      ...(Array.isArray(checks) ? { checks: checks.map((r: any) => ({ name: r?.name, exit: r?.exit, seconds: r?.seconds })) } : {}),
+    }) + "\n");
+  } catch (e) { log("metrics:error", { error: String(e) }); }
   await docker(["rm", "-f", c.name]).catch(() => {});
 }
 
@@ -929,7 +973,7 @@ function nextStep(cfg: Config, issue: Issue, s: IssueState): { phase: Phase; mod
     case "approved": return { phase: "build", mode: "new" };
     case "working":
       if (marker?.status === "rework") return { phase: "build", mode: "rework" }; // Rückgabe aus Code-Review oder Abnahme
-      return { phase: "build", mode: s.relaunch === "change-request" ? s.relaunch : "retry", lost: !s.relaunch };
+      return { phase: "build", mode: s.relaunch === "change-request" || s.relaunch === "conflict" ? s.relaunch : "retry", lost: !s.relaunch };
     case "inspecting": // Ob Code-Review oder Abnahme dran ist, entscheidet tickRepo am Nachweis
     case "accepting":
       return s.seen && unseen.length && auto < MAX_AUTO ? { ...change, auto: auto + 1 } : { phase: "accept", mode: "new", auto };
@@ -943,6 +987,21 @@ function nextStep(cfg: Config, issue: Issue, s: IssueState): { phase: Phase; mod
       return wishes && auto < MAX_AUTO ? { ...change, auto: auto + 1 } : null;
     default: return null;
   }
+}
+
+/** Kollidiert der PR im Review mit dem Standard-Branch? Höchstens ein Lauf je Stand, und nur, wenn der Mensch nichts Offenes hat. */
+async function findConflict(cfg: Config, repo: string, issue: Issue, s: IssueState): Promise<{ base: string; prUrl: string } | null> {
+  if (!cfg.resolveConflicts || stageOf(issue) !== "review" || unseenComments(cfg, issue, s).length) return null;
+  const known = readConflict(cfg, repo, issue.number);
+  if (known.unresolved) return null;
+  // Geänderte Spec bei pocock: Sie gilt erst nach einem Kommentar und geht dann in die Prüfung
+  const pin = readPin(cfg, repo, issue.number);
+  if (pin === "unlesbar" || (pin?.workflow === "pocock" && pin.body !== hash(issue.body ?? ""))) return null;
+  const [pr] = JSON.parse(await gh(["pr", "list", "-R", repo, "--head", `factory/${issue.number}`, "--state", "open", "--json", "url,mergeable"]));
+  if (pr?.mergeable !== "CONFLICTING") return null; // UNKNOWN: GitHub rechnet noch, nächster Durchlauf
+  const base = await baseHead(repo);
+  // Im Review noch offen heißt: Der Start ist gescheitert, also nachholen
+  return known.tried === base && !known.open ? null : { base, prUrl: pr.url };
 }
 
 async function tickRepo(cfg: Config, repo: string, containers: Container[], slots: { free: number }) {
@@ -977,6 +1036,7 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
       rmSync(stateFile(cfg, repo, issue.number), { force: true });
       rmSync(pinFile(cfg, repo, issue.number), { force: true });
       rmSync(inspectionFile(cfg, repo, issue.number), { force: true });
+      rmSync(conflictFile(cfg, repo, issue.number), { force: true });
       log("job:done", { repo, issue: issue.number });
     }
   }
@@ -1003,13 +1063,15 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
       return;
     }
     // Ein gemeinsamer Platz-Pool für alle Phasen. Ohne freien Platz bleibt das Issue in seinem Status und kommt beim nächsten Durchlauf dran.
-    if (slots.free <= 0 || !nextStep(cfg, issue, saved)) return;
+    if (slots.free <= 0 || !(nextStep(cfg, issue, saved) || await findConflict(cfg, repo, issue, saved))) return;
     // Die Liste kann Minuten alt sein: mit dem aktuellen Issue entscheiden und starten
     const now: Issue & { state: string } = JSON.parse(await gh(["issue", "view", String(issue.number), "-R", repo, "--json", "state,number,title,body,url,labels,comments"]));
     if (now.state !== "OPEN" || !now.labels.some((l) => l.name === cfg.label)) return;
     let next: { phase: Phase; mode: Mode; lost?: boolean; auto?: number } | null = nextStep(cfg, now, saved);
+    const conflict = next ? null : await findConflict(cfg, repo, now, saved);
+    if (conflict) next = { phase: "build", mode: "conflict" };
     if (!next) return;
-    const prUrl = ["inspect", "accept"].includes(next.phase) || ["rework", "change-request"].includes(next.mode) ? (await findPr(repo, issue.number, "open"))?.url : undefined;
+    const prUrl = conflict ? conflict.prUrl : ["inspect", "accept"].includes(next.phase) || ["rework", "change-request", "conflict"].includes(next.mode) ? (await findPr(repo, issue.number, "open"))?.url : undefined;
     if (next.mode === "change-request" && !prUrl) {
       if (stageOf(now) === "review") return;
       if (["inspecting", "accepting"].includes(stageOf(now)!)) next = { phase: "accept", mode: "new" };
@@ -1038,7 +1100,12 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
     if (next.phase === "accept" || next.phase === "inspect") {
       const inspect = next.phase === "inspect", reworks = reworksSinceApproval(now, next.phase);
       extra = `${inspect ? "Review" : "Abnahme"}-Runde: ${reworks + 1}${reworks >= cfg.maxReworks ? ` (letzte Runde: keine Rückgabe mehr. Bestanden → ${inspect ? "passed" : "accepted"}, sonst unresolved)` : ""}`;
-      if (inspect && inspection.last) extra += `\n- Zuletzt begutachteter Stand: ${inspection.last}. Neu ist \`git diff ${inspection.last}..HEAD\`.`;
+      if (inspect && inspection.last) extra += `\n- Zuletzt begutachteter Stand: ${inspection.last}. Neu ist, ohne die Änderungen vom Standard-Branch: \`git log -p --remerge-diff ${inspection.last}..HEAD --not "origin/$FACTORY_DEFAULT_BRANCH"\``;
+    }
+    const known = conflict && readConflict(cfg, repo, issue.number);
+    if (conflict && known && !(known.open && known.tried === conflict.base)) {
+      await comment(repo, issue.number, "notice", `### 🔀 Der Pull Request kollidiert mit dem Standard-Branch\n\nDie Factory arbeitet ihn jetzt ein und löst den Konflikt. Danach wird der neue Stand wieder geprüft. Bitte warte mit Review und Merge, bis das Issue wieder in „Review“ steht.`);
+      writeConflict(cfg, repo, issue.number, { ...known, tried: conflict.base, open: true });
     }
     // Prüfung, Rückgabe und Wiederholung lassen den Zähler stehen, ein Wunsch im Ruhezustand setzt ihn zurück
     await launch(cfg, repo, now, next.phase, next.mode, prUrl, extra, next.auto ?? (next.mode === "change-request" && stageOf(now) !== "working" ? 0 : saved.auto), sha);
