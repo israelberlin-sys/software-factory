@@ -21,6 +21,7 @@
 
 ## Deutungsregeln (nur wenn das Feature Freitext deutet, sonst löschen)
 - **Erlaubte Form:** _Was genau wird gedeutet? Beispiel: „gesperrt am TT.MM.“ oder „gesperrt TT.MM. bis TT.MM.“_
+- **Grenzen der Form:** _Darf davor oder danach anderer Text stehen? Zählen Groß-/Kleinschreibung und „3.2.“ statt „03.02.“?_
 - **Alles andere:** _Was passiert mit Text, der nicht passt? Beispiel: unverändert anzeigen, Halle gilt als „unklar“, nie als frei_
 - **Beispiele** (mindestens zehn, davon die Hälfte Gegenbeispiele):
 

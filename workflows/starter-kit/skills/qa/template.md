@@ -15,6 +15,9 @@
 ## Edge Cases
 - ✅ EC-1: …
 
+## Gestörte Abläufe (nur bei neuen oder geänderten Lade- und Speicheraktionen)
+- ✅ <Aktion>: langsam · fehlgeschlagen · doppelt · zweiter Tab (ausgelassen: … weil …)
+
 ## Bugs
 - **B-1 (High):** Beschreibung · Schritte: 1. … 2. … · Erwartet: … · Tatsächlich: …
 
