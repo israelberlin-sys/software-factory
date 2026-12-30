@@ -176,7 +176,7 @@ export function redact(text: string): string {
  * `relaunch` = Modus eines von außen beendeten Laufs, der einmal neu startet.
  * `auto` = Bau-Läufe in Folge, die nur Kommentare aus laufenden Jobs ausgelöst haben.
  */
-type IssueState = { lostRetries?: number; seen?: string[]; fresh?: string[]; relaunch?: Mode; auto?: number };
+type IssueState = { lostRetries?: number; seen?: string[]; fresh?: string[]; relaunch?: Mode; auto?: number; waiting?: string };
 /** Schreibt ein Agent trotz Verbot selbst Kommentare, sähe jeder wie ein neuer Wunsch aus: nach so vielen Läufen entscheidet der Mensch. */
 const MAX_AUTO = 3;
 const stateFile = (cfg: Config, repo: string, n: number) => join(cfg.dataDir, "state", `${repo.replace("/", "__")}__${n}.json`);
@@ -1409,6 +1409,72 @@ async function findConflict(cfg: Config, repo: string, issue: Issue, s: IssueSta
   return known.tried === base && !known.open ? null : { base, prUrl: pr.url };
 }
 
+const MAX_NEEDS = 20; // jede Nummer kostet je Durchlauf bis zu eine Abfrage
+/**
+ * Voraussetzungen aus dem Issue-Text: eigene Zeile `Braucht: #120, #121`, auch als Listenpunkt oder fett. `unclear` = eine
+ * Nummer steht da, aber in anderer Form. Dann lieber nachfragen als still starten. Zitate und Sätze ohne Nummer zählen nicht,
+ * Codeblöcke schon: Sonst ginge hinter einem falsch erkannten Block eine echte Zeile verloren. Zeilenweise und mit Längengrenze, weil der Text von Fremden stammen kann.
+ */
+export function readNeeds(body: string): { needs: number[]; unclear: boolean } {
+  const needs = new Set<number>();
+  const number = /#\d+(?!\w)|^\d+(?:[\s,]+\d+)*$|(?:PROJ|GH)-\d|\/(?:issues|pull)\/\d/i;
+  let unclear = false, heading = false; // heading = „Braucht:“ ohne Inhalt, Nummern folgen vielleicht
+  for (const full of body.split(/\r?\n/)) {
+    const line = full.slice(0, 500);
+    if (heading && line.trim()) { unclear ||= number.test(line.replace(/^\s*(?:[-*+]\s+|\d+\.\s+)?/, "").trim()) && !/Braucht/i.test(line); heading = false; }
+    const m = line.match(/^[\s*_#+\-\d.[\]]*Braucht[\s*_]*(:?)(.*)$/i);
+    if (!m) continue;
+    const rest = m[2].replace(/^[\s*_]+/, "").replace(/[\s*_.]+$/, "");
+    const list = /^#\d+(?:(?:\s*,\s*|\s+und\s+|\s+)#\d+)*$/i.test(rest);
+    if (!rest) heading = true;
+    else if (list && m[1] && full.length <= 500) for (const n of rest.matchAll(/#(\d+)/g)) needs.add(Number(n[1]));
+    else if (list || (m[1] && number.test(rest))) unclear = true;
+  }
+  return needs.size > MAX_NEEDS ? { needs: [], unclear: true } : { needs: [...needs], unclear };
+}
+
+/** Voraussetzung nachschlagen. Nur 404 und 410 heißen „gibt es nicht“, eine Störung wirft und der nächste Durchlauf versucht es wieder. */
+async function lookupNeed(repo: string, n: number, listed: Issue[]): Promise<{ state: "done" | "open" | "dropped" | "missing"; label?: string; body?: string; notStarted?: boolean }> {
+  let x: any = listed.find((i) => i.number === n); // offene Issues der Factory sind schon geladen
+  try { x = x ? { ...x, state: "open" } : JSON.parse(await gh(["api", `repos/${repo}/issues/${n}`])); }
+  catch (e) { if (/\(HTTP 4(?:04|10)\)/.test(String(e))) return { state: "missing" }; throw e; }
+  const stage = stageOf({ labels: x.labels ?? [] });
+  if (stage === "done") return { state: "done" }; // gemergt, aber noch nicht geschlossen
+  if (x.state !== "closed") return { state: "open", label: stage ? STATUS[stage]?.name : x.labels?.some((l: any) => l.name.startsWith("factory")) ? undefined : "nicht bei der Factory", body: x.body ?? "", notStarted: !stage || stage === "new" || stage === "rejected" };
+  if (x.pull_request) return { state: x.pull_request.merged_at ? "done" : "dropped" };
+  return { state: ["not_planned", "duplicate"].includes(x.state_reason) ? "dropped" : "done" };
+}
+
+/** Wartet das Issue noch auf andere? Dann steht es in „Neu“, und der Grund steht einmal als Kommentar da. */
+async function isWaiting(cfg: Config, repo: string, issue: Issue, saved: IssueState, { needs, unclear }: ReturnType<typeof readNeeds>, listed: Issue[]): Promise<boolean> {
+  const open: string[] = [], problems: string[] = [];
+  if (unclear) problems.push(`Die Zeile \`Braucht:\` ist nicht lesbar. Schreib sie so, ohne weiteren Text: \`Braucht: #120, #121\`. Es zählen nur Nummern aus diesem Repo, höchstens ${MAX_NEEDS}.`);
+  for (const n of needs) {
+    if (n === issue.number) { problems.push(`#${n} ist dieses Issue selbst.`); continue; }
+    const { state, label, body, notStarted } = await lookupNeed(repo, n, listed);
+    if (state === "open") open.push(label ? `#${n} (${label})` : `#${n}`);
+    if (body && notStarted && readNeeds(body).needs.includes(issue.number)) problems.push(`#${n} wartet selbst auf dieses Issue. So startet keins von beiden.`);
+    if (state === "dropped") problems.push(`#${n} wurde geschlossen, aber nicht umgesetzt.`);
+    if (state === "missing") problems.push(`#${n} gibt es nicht.`);
+  }
+  if (!open.length && !problems.length) return false;
+  // Erst das Label: Nach dem Hinweis gälte die Antwort auf eine Ablehnung als erledigt
+  if (stageOf(issue) !== "new") await setStage(repo, issue, "new");
+  await syncBoard(cfg, issue.url, "new");
+  // Nicht bei jeder erledigten Voraussetzung neu melden, nur bei geänderter Zeile oder neuem Problem
+  const key = JSON.stringify([needs, problems]);
+  if (saved.waiting === key) return true;
+  await comment(repo, issue.number, "notice", [
+    "### ⏳ Dieses Issue wartet noch", "",
+    ...(open.length ? [`Zuerst müssen fertig sein: ${open.join(", ")}. Danach startet die Factory hier von selbst.`, ""] : []),
+    ...(problems.length ? ["**Hier bist du gefragt:**", ...problems.map((p) => `- ${p}`), ""] : []),
+    "_Zum Ändern den Text des Issues bearbeiten. Ohne die Zeile `Braucht:` wartet es nicht mehr._",
+  ].join("\n"));
+  setState(cfg, repo, issue.number, { ...saved, waiting: key });
+  log("issue:waiting", { repo, issue: issue.number, open, problems: problems.length });
+  return true;
+}
+
 async function tickRepo(cfg: Config, repo: string, containers: Container[], slots: { free: number }) {
   const issues: Issue[] = JSON.parse(await gh(["issue", "list", "-R", repo, "--label", cfg.label, "--state", "open",
     "--json", "number,title,body,url,labels,comments", "--limit", "100"]));
@@ -1473,6 +1539,8 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
     const conflict = next ? null : await findConflict(cfg, repo, now, saved);
     if (conflict) next = { phase: "build", mode: "conflict" };
     if (!next) return;
+    const needs = next.phase === "check" && ["new", "rejected"].includes(stageOf(now) ?? "new") ? readNeeds(now.body ?? "") : null;
+    if (needs && (needs.needs.length || needs.unclear) && await isWaiting(cfg, repo, now, saved, needs, issues)) return;
     const prUrl = conflict ? conflict.prUrl : ["inspect", "accept"].includes(next.phase) || ["rework", "change-request", "conflict"].includes(next.mode) ? (await findPr(repo, issue.number, "open"))?.url : undefined;
     if (next.mode === "change-request" && !prUrl) {
       if (stageOf(now) === "review") return;
@@ -1499,6 +1567,7 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
     if (next.lost && !(await lostJob(cfg, repo, now, next.phase))) return;
 
     let extra: string | undefined;
+    if (needs?.needs.length || (needs && saved.waiting)) extra = `${needs.needs.length ? `Voraussetzungen aus \`Braucht:\` sind erledigt: ${needs.needs.map((n) => `#${n}`).join(", ")}. ` : ""}Ein früherer Hinweis, dass das Issue wartet, gilt nicht mehr.`;
     const plan = next.phase === "accept" && sha ? await acceptPlan(cfg, repo, now, sha) : undefined;
     if (next.phase === "accept" || next.phase === "inspect") {
       const inspect = next.phase === "inspect", reworks = reworksSinceApproval(now, next.phase);
