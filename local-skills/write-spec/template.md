@@ -19,6 +19,16 @@
 ## Edge Cases
 - EC-1: Was passiert, wenn …?
 
+## Deutungsregeln (nur wenn das Feature Freitext deutet, sonst löschen)
+- **Erlaubte Form:** _Was genau wird gedeutet? Beispiel: „gesperrt am TT.MM.“ oder „gesperrt TT.MM. bis TT.MM.“_
+- **Alles andere:** _Was passiert mit Text, der nicht passt? Beispiel: unverändert anzeigen, Halle gilt als „unklar“, nie als frei_
+- **Beispiele** (mindestens zehn, davon die Hälfte Gegenbeispiele):
+
+| Text | Ergebnis |
+|---|---|
+| _gesperrt am 03.02._ | _gesperrt am 03.02._ |
+| _nicht gesperrt am 03.02._ | _nicht gedeutet, „unklar“_ |
+
 ## Technische Anforderungen (optional)
 - _z. B. Daten bleiben im Browser, kein Login_
 

@@ -25,6 +25,17 @@ Run lint, typecheck and the tests affected by the change (single files or names,
 ### 2. Test every acceptance criterion
 Start the dev server (`.factory/setup.json` → `dev`) on a free port, test each AK-x and EC-x and mark pass/fail. Test at 375px and 1440px for UI features.
 
+If the feature interprets free text: test every rule with your own counterexamples (negation, compound word, other spelling, other order). The allowed form and the fallback are in the spec or in the human's answer in the issue. Text outside the allowed form that takes the fallback is correct. Text that matches the allowed form but is not interpreted is a bug. A wrong interpretation is severity High.
+
+### 2b. Disturbed requests
+For every load or save action over network or database that this change adds or modifies (not for untouched ones):
+1. Delay the response by 3 seconds and switch the view or section meanwhile
+2. Let the response fail
+3. Trigger it twice, the responses arriving in reverse order
+4. Change the same record in a second tab, then save in the first
+
+It fails if: outdated data is shown as current, input is lost without a message, a record is created twice, or the UI hangs without a message. Exception for point 4: if the spec says nothing about two tabs, the project's existing behaviour applies, even if the last save silently wins. Note it as an assumption and build no conflict handling nobody asked for. Skip points that cannot occur and say so in the report.
+
 ### 3. Security check (think like an attacker)
 - Can user X see or change user Y's data?
 - Input injection (XSS via text fields, SQL via inputs)

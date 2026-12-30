@@ -50,6 +50,7 @@ From `design.md` → "Backend nötig?". Backend means: database, user accounts, 
 - [ ] Every acceptance criterion from `spec.md` is addressed in code
 - [ ] Existing components reused, no duplicates
 - [ ] Loading, error and empty states exist
+- [ ] Every added or changed load/save action survives: slow response while switching views, failed response, double trigger with reversed responses, same record changed in a second tab (expected behaviour: `qa` skill, step 2b)
 - [ ] Backend (if any): migrations, RLS, validation, auth checks, integration tests
 - [ ] Lint, typecheck and affected tests pass locally (full suite and build follow in `factory-verify`)
 - [ ] Short implementation notes added at the end of `design.md` ("Umsetzung": what was built, deviations from the plan and why)

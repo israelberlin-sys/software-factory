@@ -43,6 +43,7 @@ Ziel: eine klare Entscheidung in wenigen Minuten. **Kein Code, keine Commits, ke
   - Gibt es Widersprüche in der Spec oder zum bestehenden Code, zu anderen Features, zur PRD?
   - Passt es zum Stack in `docs/stack.md`, oder bräuchte es neue Dienste (Datenbank, Login, Bezahlung …), die dort nicht vorgesehen sind?
   - Fehlen Voraussetzungen (ein Feature, das die Spec braucht, ist noch nicht gebaut)?
+  - Deutet das Feature Freitext, leitet es also aus frei geschriebenem Text Datum, Status, Kategorie oder Betrag ab? (Nur speichern, anzeigen oder durchsuchen zählt nicht, feste Formate wie E-Mail auch nicht.) Dann muss feststehen, **welche Form** gedeutet wird und **was mit allem anderen passiert**. Fehlt eins davon, ist das eine `question` mit deinem Vorschlag für beides. Zu wenige Beispiele allein sind kein Grund für eine Rückfrage.
 - Entscheidung:
   - **Klein und eindeutig klärbar** (ein Kriterium unklar, eine Entscheidung fehlt) → `question`
   - **Grundlegend nicht baubar**, die Spec muss überarbeitet werden (widersprüchlich, nicht testbar, außerhalb des Stacks, Voraussetzung fehlt) → `rejected` mit Grund und dem, was der Mensch ändern muss
@@ -50,16 +51,20 @@ Ziel: eine klare Entscheidung in wenigen Minuten. **Kein Code, keine Commits, ke
 
 **Bug**
 - Ist klar, was falsch ist und was stattdessen passieren soll? Lässt es sich nachvollziehen? Dann Testszenarien schreiben und `approved`. Sonst `question` (z. B. erwartetes Verhalten fehlt).
+- Ändert das Issue, wie Freitext gedeutet wird („dieses Wort fehlt noch“), gilt dasselbe wie beim Feature: Steht nirgends, welche Form gedeutet wird und was mit allem anderen passiert, ist das eine `question` mit deinem Vorschlag.
 
 **Kleine Änderung** (Titel beginnt mit `Änderung:`; ohne Spec)
 - Zulässig nur, wenn alles zutrifft: Das Issue beschreibt Ist und Soll, es geht um **ein** abgegrenztes Verhalten an etwas Vorhandenem, und es braucht keine neue Seite, keinen neuen Ablauf, keinen neuen Dienst, keine neue Abhängigkeit, keine Änderung am Datenmodell und nichts an Anmeldung, Rechten oder dem Löschen von Daten.
 - Sonst ist es ein Feature → `rejected` mit der Bitte um eine Spec. Fehlt nur das Soll → `question`.
+- Ändert das Issue, wie Freitext gedeutet wird, gilt derselbe Punkt wie beim Bug.
 - Trifft es zu: Testszenarien schreiben und `approved`. Im Bau und in der Abnahme gilt der Weg wie beim Bug, das Issue ersetzt die Spec.
 - Diese Grenzen gelten auch im Bau und bei Änderungswünschen am offenen PR: Würde eine überschritten, `question` statt weiterbauen. Die Abnahme prüft den Diff dagegen (`git diff origin/<standard-branch>...`). Überschreitet der Diff sie in der Abnahme, ist das `rework` (in der letzten Runde `unresolved`).
 
 **Testszenarien für die Abnahme** (nur bei `approved`)
 - Schreibe sie nach `/scenarios/scenarios.md`. Dieser Ordner liegt **außerhalb des Repos**. Der Entwickler-Agent sieht ihn nie, nur die spätere Abnahme. Nichts davon ins Repo, in Commits oder Kommentare schreiben.
 - Pro Akzeptanzkriterium (bzw. pro Bug) mindestens ein Szenario, dazu die wichtigsten Randfälle. Jedes Szenario mit ID (`S-1` …), Bezug (`AK-2`), Ausgangslage, konkreten Schritten im Browser bzw. Aufruf, erwartetem Ergebnis.
+- Bei Deutungsregeln je Regel ein Szenario mit Gegenbeispielen, die nicht in der Spec stehen: Verneinung, zusammengesetztes Wort, andere Schreibweise, andere Reihenfolge. Erwartet wird, was Spec oder Antwort des Menschen im Issue für „alles andere“ festlegen, nicht eine klügere Deutung.
+- Baut oder ändert das Issue eine Lade- oder Speicheraktion über Netz oder Datenbank: mindestens ein Szenario mit gestörtem Ablauf (langsame oder ausbleibende Antwort, doppelt ausgelöst). Erwartet wird nur, was Spec oder bestehendes Verhalten hergeben: nichts Veraltetes als aktuell anzeigen, keine Eingabe still verlieren, nichts doppelt anlegen. Einen zweiten Tab nur prüfen, wenn die Spec dafür etwas festlegt, sonst gilt das bisherige Verhalten, auch „letzter Stand gewinnt“.
 - Formuliere aus Sicht eines Nutzers, ohne Wissen über die spätere Umsetzung (keine Dateinamen, keine Funktionsnamen).
 
 Danach beendest du die Arbeit.
@@ -71,6 +76,7 @@ Danach beendest du die Arbeit.
    - Bug oder kleine Änderung: Ist-Zustand nachstellen, Test für das erwartete Verhalten schreiben und rot laufen lassen.
 2. **Umsetzung:** `factory-report implementing "..."`
    - Feature: Skill `build`. Bug oder kleine Änderung: nur das Nötige, bis der Test grün ist. Commit-Reihenfolge beim Bug: erst der rote Test, dann der Fix.
+   - Deutet der geänderte Code Freitext: nur die erlaubte Form deuten, alles andere nimmt den festgelegten Ausweg. Ein fehlendes Wort in eine Wortliste einzutragen, behebt den Fehler nicht.
    - Kleine, sinnvolle Commits mit Feature-ID aus der Spec, sonst Issue-Nummer: `feat(PROJ-3): ... (#12)`, `fix(#12): ...`.
 3. **Tests:** `factory-report verifying "..."`
    - **Die volle Testsuite läuft nur einmal, ganz am Ende.** Bis dahin (Architektur, Umsetzung, `qa`) nur die Tests, die deine Änderung betrifft: einzelne Dateien oder Namen, dazu Lint und Typprüfung. Im Zweifel einen Test mehr. Betrifft die Änderung gemeinsam genutzten Code, gehören die Tests seiner Nutzer dazu.
