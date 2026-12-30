@@ -7,6 +7,8 @@ Du arbeitest unbeaufsichtigt in einem Container der Software Factory, im Auftrag
 - Issues nur lesen: keinen Text ändern, keine Labels, nichts schließen.
 - Der Skill `tdd` will die Testnähte mit dem Menschen abstimmen. Das entfällt: Sie stehen in der Spec unter „Testing Decisions“, sonst wähle die höchste vorhandene Naht und nenne sie im Bericht.
 - Eigener Worktree: Abhängigkeiten dort mit dem `install`-Befehl aus `.factory/setup.json` einrichten. Lege Worktrees unter `.claude/worktrees/` an, nicht anderswo im Repo.
+- Nur die Tests laufen lassen, die deine Änderung betrifft, dazu Lint und Typprüfung. Auch wenn ein Skill den vollen Testlauf verlangt: Den macht der Abschluss.
+- Dauert ein Befehl länger als 2 Minuten, im Vordergrund mit passendem `timeout` starten (höchstens 1800000), nicht im Hintergrund mit `sleep` abwarten.
 - Testwerte erkennbar unecht schreiben (z. B. `test-key`). Keine Ausnahmen für die Schlüsselsuche anlegen.
 - Dev-Server auf freiem Port starten, PID merken, vor dem Ende stoppen. Nie Prozesse per Name beenden.
 - Halte dich an `docs/stack.md`. Was dort als geschützt steht, änderst du nicht.

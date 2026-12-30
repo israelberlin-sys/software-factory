@@ -44,14 +44,14 @@ From `design.md` → "Backend nötig?". Backend means: database, user accounts, 
 
 ## Step 5: Tests
 - Unit tests for non-trivial logic (hooks, utilities, validation), co-located next to the source file
-- Run the project's tests (as defined in `.factory/setup.json` → `checks`) until green
+- Run the tests affected by the change until green, not the full suite: it runs once at the very end, with `factory-verify` (see playbook)
 
 ## Checklist (before handing over to QA)
 - [ ] Every acceptance criterion from `spec.md` is addressed in code
 - [ ] Existing components reused, no duplicates
 - [ ] Loading, error and empty states exist
 - [ ] Backend (if any): migrations, RLS, validation, auth checks, integration tests
-- [ ] Lint, typecheck, tests and build pass locally
+- [ ] Lint, typecheck and affected tests pass locally (full suite and build follow in `factory-verify`)
 - [ ] `features/INDEX.md` status is `In Progress`
 - [ ] Short implementation notes added at the end of `design.md` ("Umsetzung": what was built, deviations from the plan and why)
 

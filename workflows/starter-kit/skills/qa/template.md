@@ -22,7 +22,7 @@
 - Keine Auffälligkeiten / Befund: …
 
 ## Automatisierte Tests
-- Unit: … · E2E: …
+- Betroffene Tests: … · Volle Suite: siehe Checks im Pull Request
 
 ## Screenshots
 ![…](…)
