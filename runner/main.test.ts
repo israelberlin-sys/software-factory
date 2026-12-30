@@ -57,6 +57,13 @@ test("writeJobFile ersetzt einen Symlink, statt in sein Ziel zu schreiben", () =
   assert.equal(readFileSync(join(d, "prompt.md"), "utf8"), "Auftrag");
 });
 
+test("redact kennt auch andere Schlüssel in Befehlen", () => {
+  const out = redact("curl -H 'Authorization: Bearer abc.def' postgres://nutzer:geheim1@db/x STRIPE_SECRET_KEY=geheim2 DB_PASSWORD='geheim3' node_modules KEYS=3");
+  assert.doesNotMatch(out, /abc\.def|geheim/);
+  assert.match(out, /postgres:\/\/nutzer:\[entfernt\]@db\/x/);
+  assert.match(out, /node_modules KEYS=3/);
+});
+
 test("redact entfernt Zugangsdaten aus öffentlichen Texten", () => {
   const out = redact("x sk-ant-oat01-AbC_d-ef y ghp_0123456789abcdefghijABCDEF github_pat_11AAAAAAA0123456789_abcdefghij GH_TOKEN=geheim");
   assert.ok(!out.includes("sk-ant-oat01"));
@@ -371,6 +378,9 @@ let openIssues: any[] = [];
 let labelError = "";
 let refError = "";
 let openPr = false;
+let commentError = "";
+let dockerError = "";
+let exited: any = null; // ein beendeter Container für tick
 let viewed: any = null; // Stand des Issues beim Nachladen, sonst wie in der Liste
 (globalThis as any).Bun = {
   spawn(cmd: string[], opts: any) {
@@ -387,7 +397,9 @@ let viewed: any = null; // Stand des Issues beim Nachladen, sonst wie in der Lis
       out = JSON.stringify({ content: Buffer.from(JSON.stringify({ protected: protectedPaths })).toString("base64") });
     if (cmd[1] === "api" && path.includes("/compare/")) out = JSON.stringify({ files: changed });
     if (cmd[0] === "gh" && cmd[1] === "pr" && cmd[2] === "diff") out = "src/app/page.tsx\n";
-    const err = path.includes("/git/ref/heads/factory/") ? refError : path.includes("/contents/.factory/setup.json") ? setupError : cmd[1] === "issue" && cmd[2] === "edit" ? labelError : "";
+    if (cmd[0] === "docker" && cmd[1] === "ps" && cmd.includes("label=software-factory=1") && exited) out = "sf-a-b-7\n";
+    if (cmd[0] === "docker" && cmd[1] === "inspect" && exited) out = JSON.stringify([exited]);
+    const err = cmd[1] === "issue" && cmd[2] === "comment" ? commentError : cmd[0] === "docker" && cmd[1] === "run" ? dockerError : path.includes("/git/ref/heads/factory/") ? refError : path.includes("/contents/.factory/setup.json") ? setupError : cmd[1] === "issue" && cmd[2] === "edit" ? labelError : "";
     return {
       stdout: new Blob([out]).stream(), stderr: new Blob([err]).stream(), kill() {},
       exited: (async () => { if (opts.stdin instanceof Blob) call.stdin = await opts.stdin.text(); return err ? 1 : 0; })(),
@@ -401,8 +413,10 @@ async function finishRun(phase: "check" | "build" | "accept", files: Record<stri
   mkdirSync(dir, { recursive: true });
   for (const [f, content] of Object.entries(files)) writeFileSync(join(dir, f), content);
   calls.length = 0;
-  await finish(config, { name: "sf-a-b-7", repo: "a/b", issue: 7, phase, mode, workflow, running: false,
-    startedAt: "2026-11-11T10:00:00Z", finishedAt: "2026-11-11T10:05:00Z", exitCode }, reason);
+  const vorher = viewed;
+  viewed ??= { state: "OPEN", ...labeled("factory", `factory:${{ check: "checking", build: "working", accept: "accepting" }[phase]}`) };
+  try { await finish(config, { name: "sf-a-b-7", repo: "a/b", issue: 7, phase, mode, workflow, running: false,
+    startedAt: "2026-11-11T10:00:00Z", finishedAt: "2026-11-11T10:05:00Z", exitCode }, reason); } finally { viewed = vorher; }
   const metric = JSON.parse(readFileSync(join(config.dataDir, "metrics.jsonl"), "utf8").trim().split("\n").pop()!);
   const failedComment = calls.find((x) => x.cmd[1] === "issue" && x.cmd[2] === "comment")?.stdin ?? "";
   return { metric, failedComment, dir };
@@ -681,6 +695,8 @@ for (const [phase, stage, mode, comments] of [
 ] as const) {
   test(`Von außen beendet (${phase}, ${mode}): genau ein Neustart, dann entscheidet der Mensch`, () => mitPr(async () => {
     const c = cfg();
+    mkdirSync(join(c.dataDir, "state"));
+    writeFileSync(join(c.dataDir, "state", "a__b__7.json"), '{"auto":2}');
     const eins = await finishRun(phase, {}, 143, undefined, undefined, "B", c, mode);
     assert.equal(eins.failedComment, "");
     assert.equal(eins.metric.status, "aborted");
@@ -688,6 +704,7 @@ for (const [phase, stage, mode, comments] of [
     assert.match(neu.run!, new RegExp(`PHASE=${phase}`));
     if (phase === "build") assert.match(neu.run!, new RegExp(`sf\\.mode=${mode} `));
     assert.match(auftrag(c), /vorige Lauf wurde beendet/);
+    if (mode === "change-request") assert.equal(JSON.parse(readFileSync(join(c.dataDir, "state", "a__b__7.json"), "utf8")).auto, 2);
     const zwei = await finishRun(phase, {}, 143, undefined, undefined, "B", c, mode);
     assert.equal(zwei.metric.status, "failed");
     assert.match(zwei.failedComment, /kein Ergebnis/);
@@ -700,11 +717,82 @@ test("Zeitlimit, Speicherabbruch und gemeldetes Ergebnis lösen keinen Neustart 
   assert.equal((await finishRun("build", { "status.json": '{"status":"failed"}' }, 143)).metric.status, "failed");
 });
 
+test("Abbruch, nachdem das Label schon weiter ist: kein Neustart, sonst entfielen die Prüfungen des Runners", async () => {
+  for (const [phase, stage] of [["build", "accepting"], ["accept", "review"], ["accept", "working"]] as const) {
+    viewed = { state: "OPEN", ...labeled("factory", `factory:${stage}`) };
+    try { assert.equal((await finishRun(phase, {}, 143)).metric.status, "failed", stage); } finally { viewed = null; }
+  }
+});
+
+test("GitHub-Störung beim Auswerten startet keinen neuen Lauf, der Grund kommt danach", async () => {
+  for (const [exitCode, retries] of [[1, 0], [137, 0], [143, 1]] as const) {
+    const c = cfg();
+    mkdirSync(join(c.dataDir, "jobs", "a__b__7"), { recursive: true });
+    mkdirSync(join(c.dataDir, "state"));
+    writeFileSync(join(c.dataDir, "state", "a__b__7.json"), JSON.stringify({ lostRetries: retries }));
+    exited = { Config: { Labels: { "sf.repo": "a/b", "sf.issue": "7", "sf.phase": "build", "sf.mode": "new" } }, State: { Running: false, StartedAt: "2026-11-11T10:00:00Z", FinishedAt: "2026-11-11T10:05:00Z", ExitCode: exitCode } };
+    try {
+      for (const stoerung of ["label", "kommentar"]) {
+        labelError = stoerung === "label" ? "gestört" : "";
+        commentError = stoerung === "label" ? "" : "gestört";
+        for (let i = 0; i < 3; i++) assert.equal((await start(c, "working", "B")).run, undefined, `${exitCode} ${stoerung}`);
+      }
+      commentError = "";
+      assert.match((await start(c, "failed", "B")).comment, /failed:build -->[\s\S]*kein Ergebnis/);
+    } finally { exited = null; labelError = commentError = ""; }
+  }
+});
+
+test("Scheitert der Start nach einem Abbruch, erfährt es der Mensch", async () => {
+  const c = cfg();
+  await finishRun("build", {}, 143, undefined, undefined, "B", c);
+  try {
+    dockerError = "kein Platz";
+    await start(c, "working", "B");
+    assert.match((await start(c, "working", "B")).comment, /verloren gegangen/);
+  } finally { dockerError = ""; }
+});
+
+test("Wunsch während einer Abnahme, die mit Rückfrage oder Fehler endet, geht zuerst in den Bau", () => mitPr(async () => {
+  for (const ende of ["question", "failed"]) {
+    const marke = k("5", `<!-- software-factory:${ende}:accept -->`);
+    const c = cfg();
+    await start(c, "accepting", "B", [GEBAUT]);
+    assert.match((await start(c, ende, "B", [GEBAUT, k("4", "Bitte blau"), marke, k("6", "weiter")])).run!, /sf\.mode=change-request .*PHASE=build/);
+    const nurAntwort = cfg();
+    await start(nurAntwort, "accepting", "B", [GEBAUT]);
+    assert.match((await start(nurAntwort, ende, "B", [GEBAUT, marke, k("6", "weiter")])).run!, /PHASE=accept/);
+  }
+}));
+
+test("Kommentare während der Läufe lösen höchstens drei Bau-Läufe in Folge aus, dann entscheidet der Mensch", () => mitPr(async () => {
+  const c = cfg(), verlauf = [GEBAUT];
+  await start(c, "approved", "B", verlauf);
+  let bau = 0;
+  for (let i = 10; i < 16; i++) {
+    verlauf.push(k(`a${i}`, "ohne Marker"), k(`b${i}`, GEBAUT.body));
+    if (/PHASE=build/.test((await start(c, "accepting", "B", verlauf)).run!)) bau++;
+  }
+  assert.equal(bau, 3);
+  verlauf.push(k("y", FERTIG.body)); // Der letzte Kommentar kam vor der Abnahme und darf nicht still verschwinden
+  const halt = await start(c, "review", "B", verlauf);
+  assert.equal(halt.run, undefined);
+  assert.match(halt.comment, /schreib/i);
+  assert.equal((await start(c, "review", "B", verlauf)).comment, "");
+  verlauf.push(k("z", "Bitte blau"));
+  assert.match((await start(c, "review", "B", verlauf)).run!, /PHASE=build/);
+  verlauf.push(k("z1", "noch etwas"), k("z2", GEBAUT.body));
+  assert.match((await start(c, "accepting", "B", verlauf)).run!, /PHASE=build/);
+}));
+
 test("Ein Lauf ohne Ergebnis hinterlässt seine letzten Befehle, ohne Zugangsdaten", async () => {
   const c = cfg(), zeile = (command: string) => JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", name: "Bash", input: { command } }] } });
   await finishRun("accept", { "claude.jsonl": [zeile("ls"), zeile("GH_TOKEN=geheim kill -- -1"), '{"halbe Zei'].join("\n") }, 143, undefined, undefined, "B", c);
   const datei = readdirSync(join(c.dataDir, "runs"))[0];
   assert.deepEqual(JSON.parse(readFileSync(join(c.dataDir, "runs", datei), "utf8")).lastCommands, ["ls", "GH_TOKEN=[entfernt] kill -- -1"]);
+  const p = cfg(); // pocock-build.sh hängt auch nach einem Abbruch eine result-Zeile an
+  await finishRun("build", { "claude.jsonl": zeile("ls") + "\n" + result({ subtype: "factory-total" }) }, 143, undefined, "pocock", "B", p);
+  assert.deepEqual(JSON.parse(readFileSync(join(p.dataDir, "runs", readdirSync(join(p.dataDir, "runs"))[0]), "utf8")).lastCommands, ["ls"]);
 });
 
 test("Branch-Abfrage: nur 404 heißt fehlt, eine Störung wird wiederholt und benannt", async () => {
@@ -743,6 +831,8 @@ test("gh im Container: eigene Kommentare am Issue nur über factory-report", () 
   const nein = [
     ["issue", "comment", "7", "-R", "a/b", "--body", "x"], ["issue", "comment", "-R", "a/b", "7", "-b", "x"], ["-R", "a/b", "issue", "comment", "#7"],
     ["issue", "comment", "https://github.com/a/b/issues/7", "-b", "x"], ["issue", "close", "7", "--comment", "x"], ["issue", "close", "7", "-cx"],
+    ["issue", "comment", "https://github.com/a/b/issues/7#issuecomment-1", "-b", "x"], ["api", "--hostname", "github.com", "repos/a/b/issues/7/comments", "-f", "body=x"],
+    ["api", "graphql", "-f", "query=mutation{addComment(input:{}){clientMutationId}}"],
     ["api", "repos/a/b/issues/7/comments", "-f", "body=x"], ["api", "-X", "POST", "/repos/a/b/issues/7/comments", "--input", "-"],
   ];
   for (const a of nein) {
@@ -750,7 +840,7 @@ test("gh im Container: eigene Kommentare am Issue nur über factory-report", () 
     assert.equal(r.status, 1, a.join(" "));
     assert.match(r.stderr, /factory-report/);
   }
-  const ja = [["issue", "comment", "8", "-b", "x"], ["issue", "view", "7", "--comments"], ["pr", "comment", "7", "-b", "x"], ["api", "repos/a/b/issues/7/comments"], ["api", "repos/a/b/issues/7/comments", "--paginate", "--jq", ".[].body"], ["issue", "create", "--body", "issue comment 7"]];
+  const ja = [["issue", "comment", "7", "-R", "anderes/repo", "-b", "x"], ["api", "graphql", "-f", "query=query{viewer{login}}"], ["issue", "comment", "8", "-b", "x"], ["issue", "view", "7", "--comments"], ["pr", "comment", "7", "-b", "x"], ["api", "repos/a/b/issues/7/comments"], ["api", "repos/a/b/issues/7/comments", "--paginate", "--jq", ".[].body"], ["issue", "create", "--body", "issue comment 7"]];
   for (const a of ja) assert.equal(gh(a).stdout, `echt ${a.join(" ")}\n`);
   assert.equal(gh(nein[0], { FACTORY_COMMENT: "1" }).status, 0);
 });

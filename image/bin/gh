@@ -4,24 +4,28 @@
 REAL="${FACTORY_GH:-/usr/bin/gh}"
 
 own_comment() {
-  local a skip="" words=() issue="" comment="" write="" read=""
+  local a prev="" skip="" words=() issue="" comment="" write="" read="" mutation="" other=""
   for a in "$@"; do
-    if [ -n "$skip" ]; then skip=""; [ "$a" = GET ] && read=1; [ "$a" = POST ] && write=1; continue; fi
+    if [ -n "$skip" ]; then skip=""; [ "$a" = GET ] && read=1; [ "$a" = POST ] && write=1
+      case "$prev" in -R|--repo) [ "${a#github.com/}" = "${REPO:-}" ] || other=1 ;; esac
+      [[ "$a" == *addComment* ]] && mutation=1; continue; fi
+    prev=$a
     case "$a" in
-      -R|--repo|-b|--body|-F|--body-file|-f|--field|--raw-field|--input|-X|--method|-r|--reason|-q|--jq|-H|--header|-t|--template) skip=1 ;;
+      -R|--repo|-b|--body|-F|--body-file|-f|--field|--raw-field|--input|-X|--method|-r|--reason|-q|--jq|-H|--header|-t|--template|--hostname) skip=1 ;;
     esac
     case "$a" in
       -f*|-F*|--field*|--raw-field*|--input*|-XPOST|--method=POST) write=1 ;;
       -XGET|--method=GET) read=1 ;;
       -c*|--comment|--comment=*) comment=1 ;;
-      "$ISSUE"|"#$ISSUE"|*/issues/"$ISSUE") issue=1 ;;
+      "$ISSUE"|"#$ISSUE"|*/"$REPO"/issues/"$ISSUE"|*/"$REPO"/issues/"$ISSUE"[#?]*) issue=1 ;;
       -*) ;;
       *) words+=("$a") ;;
     esac
   done
   case "${words[0]:-} ${words[1]:-}" in
-    "issue comment") [ -n "$issue" ] ;;
-    "issue close"|"issue reopen") [ -n "$issue" ] && [ -n "$comment" ] ;;
+    "issue comment") [ -n "$issue" ] && [ -z "$other" ] ;;
+    "issue close"|"issue reopen") [ -n "$issue" ] && [ -n "$comment" ] && [ -z "$other" ] ;;
+    "api graphql") [ -n "$mutation" ] ;;
     "api "*) [[ "${words[1]:-}" =~ issues/$ISSUE/comments(\?|$) ]] && [ -n "$write" ] && [ -z "$read" ] ;;
     *) return 1 ;;
   esac
