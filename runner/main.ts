@@ -51,7 +51,7 @@ export type Config = {
 
 type Comment = { id?: string; author: { login: string } | null; body: string; createdAt: string };
 type Issue = { number: number; title: string; body: string; url: string; labels: { name: string }[]; comments: Comment[] };
-type Container = { name: string; repo: string; issue: number; phase: Phase; mode: string; workflow?: string; sha?: string; running: boolean; startedAt: string; finishedAt: string; exitCode: number };
+type Container = { name: string; repo: string; issue: number; phase: Phase; mode: string; workflow?: string; sha?: string; light?: boolean; running: boolean; startedAt: string; finishedAt: string; exitCode: number };
 type Phase = "check" | "build" | "inspect" | "accept" | "merge"; // merge = Prüfung vor dem automatischen Merge, ohne Agent
 const PHASE_NAME: Record<Phase, string> = { check: "Prüfung", build: "Bau", inspect: "Code-Review", accept: "Abnahme", merge: "Merge-Prüfung" };
 /** Status, solange die Phase läuft */
@@ -205,6 +205,11 @@ const pinFile = (cfg: Config, repo: string, n: number) => join(cfg.dataDir, "sta
  */
 type Inspection = { passed?: string; last?: string };
 const inspectionFile = (cfg: Config, repo: string, n: number) => join(cfg.dataDir, "state", `${repo.replace("/", "__")}__${n}.inspect.json`);
+/** Stand, auf dem der Runner den letzten Bau angenommen hat: `factory-verify` war dort grün */
+const builtFile = (cfg: Config, repo: string, n: number) => join(cfg.dataDir, "state", `${repo.replace("/", "__")}__${n}.built.json`);
+function readBuilt(cfg: Config, repo: string, n: number): string | undefined {
+  try { return JSON.parse(readFileSync(builtFile(cfg, repo, n), "utf8")).sha; } catch { return undefined; }
+}
 function readInspection(cfg: Config, repo: string, n: number): Inspection {
   try { return JSON.parse(readFileSync(inspectionFile(cfg, repo, n), "utf8")); } catch { return {}; }
 }
@@ -425,6 +430,7 @@ async function listContainers(): Promise<Container[]> {
       mode: info.Config.Labels["sf.mode"] ?? "new",
       workflow: info.Config.Labels["sf.workflow"],
       sha: info.Config.Labels["sf.sha"],
+      light: info.Config.Labels["sf.light"] === "1",
       finishedAt: info.State.FinishedAt,
       running: info.State.Running, startedAt: info.State.StartedAt, exitCode: info.State.ExitCode,
     });
@@ -491,7 +497,7 @@ async function imageFor(cfg: Config, repo: string): Promise<string> {
 
 const modelFor = (cfg: Config, phase: Phase) => (phase === "inspect" && cfg.inspectModel) || cfg.model;
 
-async function launch(cfg: Config, repo: string, issue: Issue, phase: Phase, mode: Mode, prUrl?: string, extra?: string, auto = 0, sha?: string) {
+async function launch(cfg: Config, repo: string, issue: Issue, phase: Phase, mode: Mode, prUrl?: string, extra?: string, auto = 0, sha?: string, light = false) {
   const name = containerName(repo, issue.number);
   const dir = jobDir(cfg, repo, issue.number);
   const state = getState(cfg, repo, issue.number);
@@ -530,7 +536,7 @@ async function launch(cfg: Config, repo: string, issue: Issue, phase: Phase, mod
   }
   const status = PHASE_STAGE[phase];
   // Neue Prüfung, vielleicht neue Spec: Der alte Nachweis und sein Delta gelten nicht mehr
-  if (phase === "check") for (const file of [inspectionFile, conflictFile]) rmSync(file(cfg, repo, issue.number), { force: true });
+  if (phase === "check") for (const file of [inspectionFile, conflictFile, builtFile]) rmSync(file(cfg, repo, issue.number), { force: true });
   // Testszenarien liegen außerhalb des Repos: Prüfung schreibt sie, Abnahme liest sie. Bau und Code-Review sehen sie nie, dessen Befunde gehen an den Bau
   const scen = scenarioDir(cfg, repo, issue.number);
   mkdirSync(scen, { recursive: true });
@@ -550,6 +556,7 @@ async function launch(cfg: Config, repo: string, issue: Issue, phase: Phase, mod
     "run", "-d", "--name", name,
     "--label", "software-factory=1", "--label", `sf.repo=${repo}`, "--label", `sf.issue=${issue.number}`, "--label", `sf.phase=${phase}`, "--label", `sf.mode=${mode}`, "--label", `sf.workflow=${cfg.workflow}`,
     ...(sha ? ["--label", `sf.sha=${sha}`] : []),
+    ...(light ? ["--label", "sf.light=1"] : []),
     ...agentLimits(cfg),
     "-e", `REPO=${repo}`, "-e", `ISSUE=${issue.number}`, "-e", `BRANCH=factory/${issue.number}`,
     "-e", `MODEL=${modelFor(cfg, phase)}`, "-e", `WORKFLOW=${cfg.workflow}`, "-e", `PHASE=${phase}`,
@@ -583,27 +590,60 @@ async function mergedProblem(repo: string, base: string, head: string): Promise<
   }
 }
 
+/** .factory/setup.json auf diesem Stand des Standard-Branches, {} wenn es sie dort nicht gibt */
+async function baseSetup(repo: string, base: string): Promise<any> {
+  try {
+    const file = JSON.parse(await gh(["api", `repos/${repo}/contents/.factory/setup.json?ref=${base}`]));
+    return JSON.parse(Buffer.from(file.content, "base64").toString("utf8"));
+  } catch (e) {
+    if (String(e).includes("(HTTP 404)")) return {};
+    throw e;
+  }
+}
+
+/** Alle Namen im Vergleich, bei Umbenennungen auch der alte */
+const namesOf = (diff: any): string[] => diff.files.flatMap((f: any) => [f.filename, f.previous_filename].filter(Boolean));
+
+const SIMPLE = /^([A-Za-z0-9_./^$*+?()|[\]-]|\\[.])+$/, TRICKY = /[(][?]|[*+?][*+]|\[[^\]]*\[/; // versteht jq genauso
+/**
+ * Ändert der Branch nur Text? Muster `textOnly` in .factory/setup.json auf dem Standard-Branch, wie in factory-verify.
+ * Der Runner rechnet selbst nach: verify.json schreibt der Container. Jeder Zweifel heißt nein.
+ */
+export function onlyText(setup: any, diff: any): boolean {
+  const patterns = setup?.textOnly;
+  if (!Array.isArray(patterns) || !patterns.length || !patterns.every((p) => typeof p === "string" && SIMPLE.test(p) && !TRICKY.test(p))) return false;
+  if (!diff.files.length || diff.files.length >= 300) return false;
+  try {
+    const res = patterns.map((p) => new RegExp(p));
+    return namesOf(diff).every((f) => !f.includes("\n") && res.some((r) => r.test(f)));
+  } catch { return false; }
+}
+
+/** `factory-verify` hat Checks übersprungen: Stimmt es, dass der Branch nur Text ändert? */
+async function skipProblem(repo: string, head: string): Promise<string | null> {
+  try {
+    const base = await baseHead(repo, JSON.parse(await gh(["api", `repos/${repo}`])).default_branch);
+    const diff = JSON.parse(await gh(["api", `repos/${repo}/compare/${base}...${head}`]));
+    return onlyText(await baseSetup(repo, base), diff) ? null : "Checks wurden übersprungen, der Branch ändert aber nicht nur Text (`textOnly` in `.factory/setup.json` auf dem Standard-Branch).";
+  } catch (e) {
+    return `Ob Checks übersprungen werden durften, ließ sich nicht prüfen: ${redact(String(e)).slice(0, 300)}`;
+  }
+}
+
 /**
  * Geschützte Pfade: `protected` (reguläre Ausdrücke) in .factory/setup.json auf dem Standard-Branch.
  * Der geprüfte Branch kann die Liste nicht ändern. Alles Unklare ist ein Fehler.
  */
 async function protectedProblem(repo: string, head: string): Promise<string | null> {
   try {
-    const info = JSON.parse(await gh(["api", `repos/${repo}`]));
-    const base = await baseHead(repo, info.default_branch);
-    let setup: any = {};
-    try {
-      const file = JSON.parse(await gh(["api", `repos/${repo}/contents/.factory/setup.json?ref=${base}`]));
-      setup = JSON.parse(Buffer.from(file.content, "base64").toString("utf8"));
-    } catch (e) {
-      if (!String(e).includes("(HTTP 404)")) throw e;
-    }
+    const base = await baseHead(repo, JSON.parse(await gh(["api", `repos/${repo}`])).default_branch);
+    const setup = await baseSetup(repo, base);
     if (setup.protected === undefined) return null;
     const patterns = (setup.protected as string[]).map((p) => new RegExp(p));
     const diff = JSON.parse(await gh(["api", `repos/${repo}/compare/${base}...${head}`]));
     // Die API nennt höchstens 300 Dateien: ab dort ist die Liste nicht vollständig
     if (diff.files.length >= 300) return "Zu viele geänderte Dateien, um die geschützten Pfade zu prüfen.";
-    const names: string[] = diff.files.flatMap((f: any) => [f.filename, f.previous_filename].filter(Boolean));
+    const names = namesOf(diff);
     const hits = names.filter((n) => patterns.some((p) => p.test(n)));
     return hits.length ? `Der Branch ändert geschützte Pfade: ${hits.slice(0, 20).join(", ")}` : null;
   } catch (e) {
@@ -645,7 +685,7 @@ async function checkBuild(repo: string, issue: number, dir: string, prUrl?: stri
   if ("problem" in branch) return branch.problem;
   const { head } = branch;
   if (verify.sha !== head) return `Die Checks liefen auf \`${String(verify.sha).slice(0, 7)}\`, gepusht ist aber \`${head.slice(0, 7)}\`. Nach dem letzten Commit muss \`factory-verify\` erneut laufen.`;
-  const blocked = (base && await mergedProblem(repo, base, head)) || await protectedProblem(repo, head);
+  const blocked = (base && await mergedProblem(repo, base, head)) || await protectedProblem(repo, head) || (verify.skipped !== undefined && await skipProblem(repo, head));
   if (blocked) return blocked;
   if (prUrl) {
     try {
@@ -732,11 +772,15 @@ async function finish(cfg: Config, c: Container, reason?: string) {
       mkdirSync(join(cfg.dataDir, "state"), { recursive: true });
       writeFileSync(inspectionFile(cfg, c.repo, c.issue), JSON.stringify({ last: c.sha, ...(status.status === "accepting" ? { passed: c.sha } : {}) } satisfies Inspection));
     }
+    if (c.phase === "build" && status.status === "accepting") {
+      mkdirSync(join(cfg.dataDir, "state"), { recursive: true });
+      writeFileSync(builtFile(cfg, c.repo, c.issue), JSON.stringify({ sha: readJobJson(join(dir, "verify.json")).sha })); // von checkBuild mit dem Branch verglichen
+    }
     if (c.phase === "build" && status.status === "accepting" && conflict.open) writeConflict(cfg, c.repo, c.issue, { ...conflict, open: false });
     if (status.status === "review") writeConflict(cfg, c.repo, c.issue, { ...conflict, unresolved: !!status.unresolved });
     // Freigabe für den automatischen Merge: beide Prüfungen auf genau diesem Commit bestanden
     if (c.phase === "accept" && status.status === "review" && !status.unresolved && c.sha && autoMergeOn(cfg, c.repo) && readInspection(cfg, c.repo, c.issue).passed === c.sha)
-      writeMerge(cfg, c.repo, c.issue, { approved: c.sha });
+      writeMerge(cfg, c.repo, c.issue, { approved: c.sha, ...(c.light ? { light: true } : {}) });
     // Nach einer Rückfrage sind die neuen Kommentare noch nicht umgesetzt
     setState(cfg, c.repo, c.issue, { seen: state.seen, fresh: status.status === "question" ? state.fresh : undefined, auto: state.auto });
   } else {
@@ -790,6 +834,10 @@ type MergeProof = {
   approved: string; verified?: string;
   /** Prüfläufe auf `approved` und der Grund des letzten roten */
   runs?: number; problem?: string;
+  /** Die Abnahme lief ohne `factory-verify`, weil es vor dem Merge ohnehin läuft */
+  light?: boolean;
+  /** Vor der Merge-Prüfung: Der Branch ändert laut Runner nur Text. Danach: Es wurden deshalb Checks übersprungen */
+  text?: boolean;
   /** Seit wann auf die CI gewartet wird */
   since?: number;
   /** Gescheiterte Aufrufe in Folge. `count` ohne vorübergehende Störungen */
@@ -861,16 +909,19 @@ async function finishMergeCheck(cfg: Config, c: Container, reason?: string) {
   const verify = readJobJson(join(dir, "verify.json"));
   const results: any[] = Array.isArray(verify?.results) ? verify.results : [];
   const wanted = cfg.autoMerge?.[c.repo]?.checks; // eine kaputte Einstellung meldet ruleProblem
-  const missing = (Array.isArray(wanted) ? wanted : []).filter((n) => !results.some((r) => r?.name === n && r?.exit === 0));
+  const m = readMerge(cfg, c.repo, c.issue);
+  // Übersprungenes zählt nur, wenn der Runner selbst festgestellt hat, dass der Branch nur Text ändert
+  const skipped: unknown[] = m?.approved === c.sha && m.text && Array.isArray(verify?.skipped) ? verify.skipped : [];
+  const missing = (Array.isArray(wanted) ? wanted : []).filter((n) => !skipped.includes(n) && !results.some((r) => r?.name === n && r?.exit === 0));
   let problem = reason ?? null;
   const red = results.filter((r) => r?.exit !== 0);
   if (!problem && red.length) problem = red.map((r) => `Check „${r?.name}“ ist rot:\n${String(r?.tail ?? "").slice(-800)}`).join("\n\n");
   if (!problem && (c.exitCode !== 0 || verify?.ok !== true || !results.length)) problem = `Die Prüfung lieferte kein grünes Ergebnis (Exit-Code ${c.exitCode}).\n${(readJobFile(join(dir, "setup.log"), 800) ?? "").trim()}\n${(await docker(["logs", "--tail", "10", c.name]).catch(() => "")).trim().slice(-800)}`;
   if (!problem && verify.sha !== c.sha) problem = "Geprüft wurde ein anderer Commit.";
+  if (!problem && verify.skipped !== undefined && !skipped.length) problem = "Checks wurden übersprungen, obwohl der Branch nicht nur Text ändert.";
   if (!problem && missing.length) problem = `Pflicht-Checks fehlen: ${missing.join(", ")}`;
   if (problem) problem = redact(problem).replace(/`{3}/g, "~~~").trim();
-  const m = readMerge(cfg, c.repo, c.issue);
-  if (m && m.approved === c.sha) writeMerge(cfg, c.repo, c.issue, problem ? { ...m, verified: undefined, problem } : { ...m, verified: c.sha, problem: undefined, since: undefined });
+  if (m && m.approved === c.sha) writeMerge(cfg, c.repo, c.issue, problem ? { ...m, verified: undefined, problem } : { ...m, verified: c.sha, text: skipped.length > 0, problem: undefined, since: undefined });
   log("merge:check-finished", { repo: c.repo, issue: c.issue, sha: c.sha, problem });
   const seconds = Math.round((Date.parse(c.finishedAt) - Date.parse(c.startedAt)) / 1000);
   mergeMetric(cfg, c.repo, c.issue, problem ? "red" : "verified", { exitCode: c.exitCode, seconds: Number.isFinite(seconds) ? Math.max(0, seconds) : null, checks: results.map((r) => ({ name: r?.name, exit: r?.exit, seconds: r?.seconds })) });
@@ -915,6 +966,42 @@ async function autoMerge(cfg: Config, repo: string, issue: Issue, slots: { free:
   }
 }
 
+/** Was sich am Stand selbst entscheiden lässt: Diese Pull Requests mergt immer der Mensch (`key`, `reason`), sonst die Grundlage für den Merge. Wirft bei Störungen. */
+async function mergePlan(repo: string, rule: NonNullable<Config["autoMerge"]>[string], base: string, head: string): Promise<{ key: string; reason: string } | { files: string[]; behind: number; text: boolean }> {
+  const diff = JSON.parse(await gh(["api", `repos/${repo}/compare/${base}...${head}`]));
+  if (diff.files.length >= 300) return { key: "files", reason: "Der Pull Request ändert zu viele Dateien, um sie vollständig zu prüfen." };
+  const files = namesOf(diff);
+  const manual = [...MANUAL_PATHS, ...(rule.manual ?? [])].map((p) => new RegExp(p));
+  const hits = files.filter((f) => manual.some((p) => p.test(f)));
+  if (hits.length) return { key: "paths", reason: `Diese Dateien mergst immer du: ${hits.slice(0, 20).join(", ")}` };
+  const blocked = await protectedProblem(repo, head);
+  if (blocked?.includes("ließen sich nicht prüfen")) throw new Error(blocked);
+  if (blocked) return { key: "protected", reason: blocked };
+  const setup = JSON.parse(Buffer.from(JSON.parse(await gh(["api", `repos/${repo}/contents/.factory/setup.json?ref=${base}`])).content, "base64").toString("utf8"));
+  const missing = (rule.checks ?? []).filter((name) => !setup.checks?.[name]);
+  if (missing.length) return { key: "checks", reason: `In \`.factory/setup.json\` fehlen Pflicht-Checks für den automatischen Merge: ${missing.join(", ")}` };
+  if (!rule.ci) {
+    const ci = await gh(["api", `repos/${repo}/contents/.github/workflows`]).then(() => true, (e) => { if (String(e).includes("(HTTP 404)")) return false; throw e; });
+    if (ci) return { key: "ci-config", reason: "Das Repo hat eine CI, in der Einstellung `autoMerge` fehlen aber ihre Pflicht-Jobs." };
+  }
+  return { files, behind: diff.behind_by, text: onlyText(setup, diff) };
+}
+
+/**
+ * Darf die Abnahme `factory-verify` auslassen? Nur, wenn es auf genau diesem Stand im Bau grün war und vor dem automatischen
+ * Merge sicher noch einmal läuft. Mergt am Ende der Mensch, läuft es wie bisher in der Abnahme. Jeder Zweifel heißt nein.
+ */
+async function lightAccept(cfg: Config, repo: string, issue: Issue, sha: string): Promise<boolean> {
+  if (!autoMergeOn(cfg, repo, issue) || ruleProblem(cfg.autoMerge![repo]) || readBuilt(cfg, repo, issue.number) !== sha) return false;
+  try {
+    const base = await baseHead(repo, JSON.parse(await gh(["api", `repos/${repo}`])).default_branch);
+    return !("key" in await mergePlan(repo, cfg.autoMerge![repo], base, sha));
+  } catch (e) {
+    log("accept:full-check", { repo, issue: issue.number, error: redact(String(e)).slice(0, 300) });
+    return false;
+  }
+}
+
 /** Ein Schritt in Richtung Merge: Bedingungen prüfen, Standard-Branch einarbeiten, prüfen lassen oder mergen. Wirft bei Störungen. */
 async function mergeStep(cfg: Config, repo: string, issue: Issue, slots: { free: number }, lane: { busy: boolean }) {
   const n = issue.number, rule = cfg.autoMerge![repo];
@@ -924,8 +1011,11 @@ async function mergeStep(cfg: Config, repo: string, issue: Issue, slots: { free:
   const stop = async (key: string, reason: string, detail?: string) => {
     const id = `${key}:${m.approved}`;
     if (m.told?.includes(id)) return null;
+    // Mergt jetzt der Mensch, muss er wissen, was an Prüfung fehlt oder rot war
+    const gap = m.verified === m.approved || detail ? "" : m.problem ? `⚠️ Die Prüfung vor dem Merge war zuletzt rot:\n\`\`\`\n${m.problem}\n\`\`\`\n\n`
+      : m.light ? "⚠️ `factory-verify` lief bisher nur im Bau. Die Abnahme hat es ausgelassen, weil es vor dem Merge noch einmal laufen sollte.\n\n" : "";
     log("merge:stopped", { repo, issue: n, reason });
-    await comment(repo, n, "notice", `### ✋ Nicht automatisch gemergt\n\n**Grund:** ${reason}\n\n${detail ? "```\n" + detail + "\n```\n\n" : ""}_Der Pull Request wartet auf dich: prüfen und selbst mergen, oder den Änderungswunsch hier ins Issue schreiben._`);
+    await comment(repo, n, "notice", `### ✋ Nicht automatisch gemergt\n\n**Grund:** ${reason}\n\n${detail ? "```\n" + detail + "\n```\n\n" : ""}${gap}_Der Pull Request wartet auf dich: prüfen und selbst mergen, oder den Änderungswunsch hier ins Issue schreiben._`);
     save({ told: [...(m.told ?? []), id] });
     return null;
   };
@@ -967,22 +1057,9 @@ async function mergeStep(cfg: Config, repo: string, issue: Issue, slots: { free:
   if (!start) return;
   const { pr, branch } = start, head = m.approved;
   const base = await baseHead(repo, branch);
-  const diff = JSON.parse(await gh(["api", `repos/${repo}/compare/${base}...${head}`]));
-  if (diff.files.length >= 300) return stop("files", "Der Pull Request ändert zu viele Dateien, um sie vollständig zu prüfen.");
-  const files: string[] = diff.files.flatMap((f: any) => [f.filename, f.previous_filename].filter(Boolean));
-  const manual = [...MANUAL_PATHS, ...(rule.manual ?? [])].map((p) => new RegExp(p));
-  const hits = files.filter((f) => manual.some((p) => p.test(f)));
-  if (hits.length) return stop("paths", `Diese Dateien mergst immer du: ${hits.slice(0, 20).join(", ")}`);
-  const blocked = await protectedProblem(repo, head);
-  if (blocked?.includes("ließen sich nicht prüfen")) throw new Error(blocked);
-  if (blocked) return stop("protected", blocked);
-  const setup = JSON.parse(Buffer.from(JSON.parse(await gh(["api", `repos/${repo}/contents/.factory/setup.json?ref=${base}`])).content, "base64").toString("utf8"));
-  const missing = (rule.checks ?? []).filter((name) => !setup.checks?.[name]);
-  if (missing.length) return stop("checks", `In \`.factory/setup.json\` fehlen Pflicht-Checks für den automatischen Merge: ${missing.join(", ")}`);
-  if (!rule.ci) {
-    const ci = await gh(["api", `repos/${repo}/contents/.github/workflows`]).then(() => true, (e) => { if (String(e).includes("(HTTP 404)")) return false; throw e; });
-    if (ci) return stop("ci-config", "Das Repo hat eine CI, in der Einstellung `autoMerge` fehlen aber ihre Pflicht-Jobs.");
-  }
+  const plan = await mergePlan(repo, rule, base, head);
+  if ("key" in plan) return stop(plan.key, plan.reason);
+  const { files } = plan;
   if (pr.mergeable === "CONFLICTING") {
     if (!cfg.resolveConflicts) await stop("conflict", "Der Pull Request hat einen Konflikt mit dem Standard-Branch.");
     return; // sonst übernimmt der Konflikt-Lauf
@@ -992,17 +1069,18 @@ async function mergeStep(cfg: Config, repo: string, issue: Issue, slots: { free:
 
   // Ab hier gehört die Spur diesem Issue
   lane.busy = true;
-  if (diff.behind_by !== 0) {
+  if (plan.behind !== 0) {
     const out = await gh(["api", "-X", "POST", `repos/${repo}/merges`, "-f", `base=factory/${n}`, "-f", `head=${base}`, "-f", `commit_message=Merge ${branch} in factory/${n}`]);
     if (!out.trim()) return; // schon enthalten
     const { sha, parents } = JSON.parse(out);
     // Nur dieser Antwort glaubt der Runner. Geht sie verloren, passt der Branch nicht mehr zur Freigabe und der Mensch entscheidet
-    if (parents.length === 2 && parents[0].sha === head && parents[1].sha === base) writeMerge(cfg, repo, n, { approved: sha, told: m.told, ...(m.problem ? { runs: m.runs, problem: m.problem } : {}) });
+    if (parents.length === 2 && parents[0].sha === head && parents[1].sha === base) writeMerge(cfg, repo, n, { approved: sha, told: m.told, ...(m.light ? { light: true } : {}), ...(m.problem ? { runs: m.runs, problem: m.problem } : {}) });
     log("merge:base-merged", { repo, issue: n, base, sha });
     return;
   }
   if (m.verified !== head) {
     if (slots.free <= 0) return;
+    save({ text: plan.text }); // vor dem Start: Das Ergebnis wird daran gemessen
     await launchMergeCheck(cfg, repo, n, head, branch);
     slots.free--;
     save({ runs: (m.runs ?? 0) + 1 });
@@ -1039,7 +1117,7 @@ async function markDone(cfg: Config, repo: string, issue: Issue, pr: { number: n
       const parents: string[] = JSON.parse(await gh(["api", `repos/${repo}/commits/${merge_commit_sha}`])).parents.map((x: any) => x.sha);
       if (parents[1] === m.approved) { // sonst hat der Mensch einen anderen Stand gemergt
         // Zwischen der letzten Abfrage und dem Merge kann der Standard-Branch gewandert sein. Der Merge kennt dafür keine Bedingung.
-        await comment(repo, n, "merged", `### 🚀 Automatisch gemergt: ${pr.url}\n\nCode-Review und Abnahme bestanden, Checks grün auf \`${m.approved.slice(0, 7)}\`${cfg.autoMerge?.[repo]?.ci ? ", CI geprüft" : ""}. Ausgeliefert ist damit noch nichts.` +
+        await comment(repo, n, "merged", `### 🚀 Automatisch gemergt: ${pr.url}\n\nCode-Review und Abnahme bestanden, ${m.text ? "nur Text geändert: Schlüsselsuche grün, übrige Checks übersprungen" : "Checks grün"} auf \`${m.approved.slice(0, 7)}\`${cfg.autoMerge?.[repo]?.ci ? ", CI geprüft" : ""}. Ausgeliefert ist damit noch nichts.` +
           (parents[0] === m.merging ? "" : `\n\n⚠️ Der Standard-Branch hat sich im selben Moment bewegt (geprüft auf \`${m.merging.slice(0, 7)}\`, gemergt auf \`${parents[0].slice(0, 7)}\`). Diese Kombination ist nicht geprüft, bitte lass die Checks auf dem Standard-Branch laufen.`));
         mergeMetric(cfg, repo, n, "merged");
       }
@@ -1054,7 +1132,7 @@ async function markDone(cfg: Config, repo: string, issue: Issue, pr: { number: n
   await setStage(repo, issue, "done");
   await syncBoard(cfg, issue.url, "done");
   for (const dir of [jobDir, scenarioDir, mergeDir]) rmSync(dir(cfg, repo, n), { recursive: true, force: true });
-  for (const file of [stateFile, pinFile, inspectionFile, conflictFile, mergeFile]) rmSync(file(cfg, repo, n), { force: true });
+  for (const file of [stateFile, pinFile, inspectionFile, conflictFile, builtFile, mergeFile]) rmSync(file(cfg, repo, n), { force: true });
   log("job:done", { repo, issue: n });
 }
 
@@ -1384,18 +1462,20 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
     if (next.lost && !(await lostJob(cfg, repo, now, next.phase))) return;
 
     let extra: string | undefined;
+    const light = next.phase === "accept" && !!sha && await lightAccept(cfg, repo, now, sha);
     if (next.phase === "accept" || next.phase === "inspect") {
       const inspect = next.phase === "inspect", reworks = reworksSinceApproval(now, next.phase);
       extra = `${inspect ? "Review" : "Abnahme"}-Runde: ${reworks + 1}${reworks >= cfg.maxReworks ? ` (letzte Runde: keine Rückgabe mehr. Bestanden → ${inspect ? "passed" : "accepted"}, sonst unresolved)` : ""}`;
       if (inspect && inspection.last) extra += `\n- Zuletzt begutachteter Stand: ${inspection.last}. Neu ist, ohne die Änderungen vom Standard-Branch: \`git log -p --remerge-diff ${inspection.last}..HEAD --not "origin/$FACTORY_DEFAULT_BRANCH"\``;
     }
+    if (light) extra += `\n- Prüfkette: \`factory-verify\` entfällt in dieser Abnahme. Es war im Bau auf genau diesem Stand (\`${sha!.slice(0, 7)}\`) grün und läuft vor dem automatischen Merge noch einmal ohne Agent. Schreib das so in den Bericht. Alles andere prüfst du wie immer, auch eine E2E-Suite, die nicht unter \`checks\` steht (außer der Branch ändert nur Text, siehe \`factory-verify --text-only\`).`;
     const known = conflict && readConflict(cfg, repo, issue.number);
     if (conflict && known && !(known.open && known.tried === conflict.base)) {
       await comment(repo, issue.number, "notice", `### 🔀 Der Pull Request kollidiert mit dem Standard-Branch\n\nDie Factory arbeitet ihn jetzt ein und löst den Konflikt. Danach wird der neue Stand wieder geprüft. Bitte warte mit Review und Merge, bis das Issue wieder in „Review“ steht.`);
       writeConflict(cfg, repo, issue.number, { ...known, tried: conflict.base, open: true });
     }
     // Prüfung, Rückgabe und Wiederholung lassen den Zähler stehen, ein Wunsch im Ruhezustand setzt ihn zurück
-    await launch(cfg, repo, now, next.phase, next.mode, prUrl, extra, next.auto ?? (next.mode === "change-request" && stageOf(now) !== "working" ? 0 : saved.auto), sha);
+    await launch(cfg, repo, now, next.phase, next.mode, prUrl, extra, next.auto ?? (next.mode === "change-request" && stageOf(now) !== "working" ? 0 : saved.auto), sha, light);
     issue.labels = now.labels; // für die Vorschau
     slots.free--;
   };
