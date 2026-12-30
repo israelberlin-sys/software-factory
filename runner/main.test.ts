@@ -1573,6 +1573,73 @@ test("Auto-Merge: der Abschluss geht nicht verloren, die Warnung vor einem beweg
   assert.equal(mergeStand(c), null);
 }));
 
+test("Auto-Merge: nach einem unklaren Merge-Aufruf zählt ein Merge des Menschen nicht als automatisch", () => autoTest(async () => {
+  for (const [fehler, label] of [["HTTP 502", ""], ["HTTP 502", "manuell"], ["HTTP 405", "manuell"]]) {
+    headSha = "abc1234"; mergedPr = false; parents = [];
+    const c = await abgenommen();
+    await runde(c); await geprueft(c);
+    mergeError = fehler; await runde(c); mergeError = "";
+    assert.equal(!!mergeStand(c).merging, fehler === "HTTP 502");
+    headSha = "mensch1";
+    await runde(c, [FERTIG], ...(label ? [label] : []));
+    if (!label) assert.equal(mergeStand(c).merging, undefined);
+    mergedPr = true; parents = ["main111", "mensch1"];
+    assert.doesNotMatch((await runde(c)).comment, /Automatisch gemergt/, fehler + label);
+    assert.ok(calls.some((x) => x.cmd.includes("factory:done")));
+  }
+}));
+
+test("Auto-Merge: ein gestörtes Issue hält weder den Abschluss noch die anderen auf", () => autoTest(async () => {
+  const c = await abgenommen();
+  await runde(c); await geprueft(c);
+  parents = ["main111", "abc1234"]; commentError = "HTTP 410";
+  await runde(c);
+  const spawn = (globalThis as any).Bun.spawn;
+  (globalThis as any).Bun.spawn = (cmd: string[], o: any) => {
+    const p = spawn(cmd, o); // Nur der Pull Request von Issue 7 ist gemergt
+    return cmd[1] === "pr" && cmd[2] === "list" && cmd.includes("factory/8") ? { ...p, stdout: new Blob(["[]"]).stream() } : p;
+  };
+  try {
+    openIssues = [{ ...labeled("factory", "factory:review"), comments: [FERTIG] }, { ...labeled("factory", "factory:approved"), number: 8, comments: [FREI] }];
+    calls.length = 0; viewed = { state: "OPEN", ...openIssues[1] };
+    await tick(c);
+    assert.ok(calls.some((x) => x.cmd.includes("sf.issue=8")));
+  } finally { openIssues = []; viewed = null; (globalThis as any).Bun.spawn = spawn; }
+  for (let i = 0; i < 12 && mergeStand(c); i++) await runde(c);
+  assert.equal(mergeStand(c), null); // irgendwann ohne Kommentar fertig
+}));
+
+test("Auto-Merge: Fehler geben die Spur frei, ein Erfolg setzt den Zähler zurück, Rot überlebt das Einarbeiten", () => autoTest(async () => {
+  const c = await abgenommen();
+  await runde(c); await geprueft(c);
+  mergeError = "HTTP 405"; await runde(c); await runde(c);
+  assert.equal(mergeStand(c).fault.count, 2);
+  mergeable = "UNKNOWN"; await runde(c); mergeable = "MERGEABLE";
+  assert.equal(mergeStand(c).fault, undefined);
+  // Spur: Issue 7 scheitert beim Merge, Issue 8 kommt im selben Durchlauf dran
+  for (const n of ["merge.json", "inspect.json", "json"]) writeFileSync(join(c.dataDir, "state", `a__b__8.${n}`), n === "merge.json" ? '{"approved":"abc1234"}' : readFileSync(join(c.dataDir, "state", `a__b__7.${n}`)));
+  openIssues = [7, 8].map((number) => ({ ...labeled("factory", "factory:review"), number, comments: [FERTIG] }));
+  calls.length = 0;
+  try { await tick(c); } finally { openIssues = []; }
+  assert.ok(calls.some((x) => x.cmd.includes("sf.issue=8")));
+  mergeError = "";
+  const d = await abgenommen();
+  await runde(d); await geprueft(d, false);
+  baseSha = "main222"; behindBy = 1; parents = ["abc1234", "main222"];
+  await runde(d);
+  assert.equal(mergeStand(d).approved, "neu1111"); assert.equal(mergeStand(d).runs, 1);
+}));
+
+test("Auto-Merge: eine kaputte Einstellung während der Prüfung lässt den Container nicht stehen", () => autoTest(async () => {
+  const c = await abgenommen();
+  await runde(c);
+  (c.autoMerge as any)["a/b"].checks = "test";
+  await geprueft(c);
+  assert.ok(calls.some((x) => x.cmd.join(" ") === "docker rm -f sf-a-b-7"));
+  assert.match((await runde(c)).comment, /Einstellung/);
+  (AUTO.autoMerge as any)["a/b"].checks = ["test"];
+}));
+
 test("Auto-Merge bei pocock: eine geänderte Spec wird nicht gemergt", () => autoTest(async () => {
   const c = cfg({ ...AUTO, workflow: "pocock" } as any);
   pin(c, "B", "factory:new");

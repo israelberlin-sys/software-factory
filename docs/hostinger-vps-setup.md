@@ -252,7 +252,7 @@ In `config.json` je Repo einschalten, Voraussetzung ist `inspectModel`:
 
 Ablauf für ein Issue in „Review“: Code-Review und Abnahme müssen genau diesen Commit bestanden haben. Der Runner arbeitet den Standard-Branch ein, falls er sich bewegt hat, und startet dann einen Prüflauf ohne Agent und ohne Zugangsdaten. Ist er grün und die CI ebenso, mergt er genau diesen Commit. Je Repo läuft immer nur ein Merge. Ausgeliefert wird damit nichts.
 
-Du behältst die Hand darauf: Das Label `manuell` am Issue schaltet den Merge ab, ein Kommentar im Issue löst wie immer einen neuen Bau aus, ein Kommentar oder Review am Pull Request hält den Merge an. Wartet der Pull Request auf dich, steht der Grund einmal im Issue. Pull Requests, die beim Einschalten schon in „Review“ liegen, mergst du selbst.
+Du behältst die Hand darauf: Das Label `manuell` am Issue schaltet den Merge ab, ein Kommentar im Issue löst wie immer einen neuen Bau aus, ein Kommentar oder Review am Pull Request hält den Merge an. Wartet der Pull Request auf dich, steht der Grund einmal im Issue. Nach zweimal roter Prüfung, roter CI oder wiederholten Fehlern hält der Runner für diesen Stand endgültig an, dann mergst du selbst oder schreibst einen Änderungswunsch. Auch wenn du den Standard-Branch von Hand einarbeitest, mergst du selbst, denn dieser Stand ist nicht begutachtet. Pull Requests, die beim Einschalten schon in „Review“ liegen, mergst du selbst.
 
 Vor dem Einschalten braucht das Repo das Label `manuell`: `scripts/add-repo.sh <repo>` erneut ausführen. Zum Abschalten `on` auf `false` setzen, das gilt ab dem nächsten Durchlauf.
 
