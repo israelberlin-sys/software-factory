@@ -13,10 +13,10 @@ Prüft einen Auftrag und übergibt ihn an die Software Factory. Was hier auffäl
 ## Welcher Weg?
 
 - **`PROJ-X`** → „Feature mit Spec“
-- **Nummer eines Issues** → `gh issue view <nummer> --json number,title,body,state,labels,url`. Hat der Text die Abschnitte einer Spec aus `/to-spec` (Problem Statement, Solution, User Stories, Testing Decisions), gilt „Spec aus `/to-spec`“. Steht dort eine Zeile `Spec: features/…`, gilt „Feature mit Spec“ mit diesem Issue statt eines neuen. Sonst „Fehler oder kleine Änderung“.
+- **Nummer eines Issues** → `gh issue view <nummer> --json number,title,body,state,labels,url`. Hat der Text die Abschnitte einer Spec aus `/to-spec` (Problem Statement, Solution, User Stories, Testing Decisions), gilt „Spec aus `/to-spec`“. Steht dort eine Zeile `Spec: features/…`, gilt „Feature mit Spec“ mit diesem Issue statt eines neuen, `PROJ-X` steht im Pfad. Sonst „Fehler oder kleine Änderung“.
 - **Freier Text** → „Fehler oder kleine Änderung“. Beschreibt er neues Verhalten: an `/write-spec` verweisen und aufhören.
 
-Hat das Issue schon das Label `factory`, nicht noch einmal übergeben: Steht es auf `factory:rejected`, den Mangel mit den Prüfungen unten beheben und dem Nutzer sagen, dass ein kurzer Kommentar im Issue die Factory neu prüfen lässt. Sonst den Stand nennen und aufhören.
+Ist das Issue geschlossen, das sagen und aufhören. Hat es schon das Label `factory`, nicht noch einmal übergeben: Steht es auf `factory:rejected`, den Mangel mit den Prüfungen unten beheben und dem Nutzer sagen, dass ein kurzer Kommentar im Issue die Factory neu prüfen lässt. Sonst den Stand nennen und aufhören.
 
 ## Prüfungen für jeden Weg
 
@@ -40,7 +40,7 @@ Die Spec ist dann das Issue selbst und läuft über den Workflow `pocock`. Die W
 2. `git fetch origin` und prüfen, dass `GLOSSARY.md` und `docs/adr/` auf dem Standard-Branch auf GitHub aktuell sind. Fehlt etwas: fragen, ob du committen und pushen sollst.
 3. Fragen, ob der Nutzer die Spec im Issue gelesen hat und freigibt. Ohne klares Ja nicht weiter: Mit dem nächsten Schritt beginnt der Server.
 4. Beide Labels in einem Befehl: `gh issue edit <nummer> --add-label pocock --add-label factory`
-5. Issue-Link nennen. Den Issue-Text ab jetzt nicht mehr ändern, Ergänzungen als Kommentar.
+5. Issue-Link nennen. Den Issue-Text ab jetzt nicht mehr ändern, Ergänzungen als Kommentar. Ausnahme: Solange das Issue in „Neu“ wartet, darf die Zeile `Braucht:` geändert werden.
 
 ## Fehler oder kleine Änderung (ohne Spec)
 
@@ -62,7 +62,7 @@ Maßgeblich sind die Grenzen im Abschnitt „Kleine Änderung“ des Factory-Pla
      **So löst man es aus:** … (nur bei Fehlern)
      ```
      Die Zeile `Braucht:` nur, wenn es offene Voraussetzungen gibt.
-7. **Übergeben:** neu mit `gh issue create --label factory --title "…" --body-file <datei>`. Gibt es das Issue schon: zuerst `gh issue edit <nummer> --title "…" --body-file <datei>`, danach in einem eigenen Befehl `gh issue edit <nummer> --add-label factory`. Nie das Label `pocock` setzen, dieser Weg lehnt Fehler und kleine Änderungen ab.
+7. **Übergeben:** neu mit `gh issue create --label factory --title "…" --body-file <datei>`. Gibt es das Issue schon: zuerst `gh issue edit <nummer> --title "…" --body-file <datei>`, danach in einem eigenen Befehl `gh issue edit <nummer> --add-label factory`. Nie das Label `pocock` setzen, jener Workflow lehnt Fehler und kleine Änderungen ab. Hängt es schon am Issue, vorher mit `--remove-label pocock` entfernen.
 8. Rückmeldung wie unten in Schritt 6.
 
 ## Feature mit Spec (aus `/write-spec`, Argument PROJ-X)
@@ -96,6 +96,7 @@ Maßgeblich sind die Grenzen im Abschnitt „Kleine Änderung“ des Factory-Pla
      ```
    - Die Zeile `Braucht:` nur, wenn es offene Voraussetzungen gibt.
    - Befehl: `gh issue create --label factory --title "…" --body-file <datei>`
+   - Gibt es das Issue schon (Aufruf mit Nummer): kein neues anlegen. Zuerst `gh issue edit <nummer> --title "…" --body-file <datei>`, danach in einem eigenen Befehl `gh issue edit <nummer> --add-label factory`.
    - `features/INDEX.md` hier **nicht** ändern. Der Status bleibt `Planned`, den Stand zeigen ab jetzt Issue und Board.
 
 6. **Rückmeldung an den Nutzer:** Issue-Link und der Hinweis, dass die Factory es innerhalb einer Minute übernimmt, sobald ein Platz frei ist. Mit `Braucht:` stattdessen: worauf es wartet und dass es danach von selbst startet. Fortschritt über die Labels am Issue bzw. das Board.

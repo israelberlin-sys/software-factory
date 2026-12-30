@@ -441,7 +441,7 @@ test("factory-checkout verkraftet add -N, verwaiste Sperren und sichert aufgelö
 
 // ---------- Auswertung eines beendeten Laufs (GitHub und Docker simuliert) ----------
 
-import { columnOptions, finish, onlyText, setContainerUid, tick } from "./main.ts";
+import { columnOptions, finish, readNeeds, onlyText, setContainerUid, tick } from "./main.ts";
 
 type Call = { cmd: string[]; stdin: string };
 const calls: Call[] = [];
@@ -865,8 +865,45 @@ test("Braucht: nur die festgelegte Form zählt, eine Nummer in anderer Form star
     assert.equal(r.run, undefined, body);
     assert.match(r.comment, /Braucht: #120, #121/, body);
   }
-  for (const body of ["**Braucht:** #120", "- braucht: #120 und #121.", "Braucht: #120 #121"])
-    assert.equal((await wartet(cfg(), { 120: UMGESETZT, 121: OFFEN, }, body + "\nBraucht: #121")).run, undefined, body);
+});
+
+test("Braucht: gängige Schreibweisen gelten, unklare fragen nach, gewöhnlicher Text zählt nicht", () => {
+  for (const [body, needs] of [
+    ["**Braucht:** #120", [120]], ["**Braucht**: #120", [120]], ["__Braucht:__ #120", [120]], ["- braucht: #120 und #121.", [120, 121]],
+    ["Braucht: #120 #121", [120, 121]], ["- [ ] Braucht: #120", [120]], ["1. Braucht : #120", [120]], ["Braucht: #120\n\nBraucht: #121, #120", [120, 121]],
+  ] as [string, number[]][]) assert.deepEqual(readNeeds(body), { needs, unclear: false }, body);
+  for (const body of ["Braucht: 120", "Braucht #120", "Braucht: GH-120", "Braucht:\n- #120\n- #121", "## Braucht\n\n#120", "Braucht: " + Array.from({ length: 21 }, (_, i) => `#${i + 1}`).join(", ")])
+    assert.equal(readNeeds(body).unclear, true, body);
+  for (const body of ["Braucht: Farbe #1a2b3c", "Braucht: 2 Spalten", "Braucht:\n- mehr Platz", "```\nBraucht: #120\n```", "<!-- Beispiel:\nBraucht: #120\n-->", "> Braucht: #120"])
+    assert.deepEqual(readNeeds(body), { needs: [], unclear: false }, body);
+});
+
+test("Braucht: bösartiger Text hält den Runner nicht auf", () => {
+  const t = Date.now();
+  for (const body of ["Braucht: #1" + " ".repeat(65_000) + "x", "<!--".repeat(16_000), "*".repeat(65_000), "Braucht:\n".repeat(7_000), "Braucht: #1".repeat(6_000)]) readNeeds(body);
+  assert.ok(Date.now() - t < 500, `${Date.now() - t} ms`);
+});
+
+test("Braucht: gelöschtes Issue, Kreis und Stand der Voraussetzung stehen im Hinweis", async () => {
+  assert.match((await wartet(cfg(), { 120: "This issue was deleted (HTTP 410)" })).comment, /#120.*gibt es nicht/);
+  assert.match((await wartet(cfg(), { 120: { ...OFFEN, body: "Braucht: #7" } })).comment, /#120 wartet selbst auf dieses Issue/);
+  assert.match((await wartet(cfg(), { 120: { ...OFFEN, labels: [{ name: "factory" }, { name: "factory:rejected" }] } })).comment, /#120 \(Abgelehnt\)/);
+  assert.match((await wartet(cfg(), { 120: OFFEN })).comment, /#120 \(nicht bei der Factory\)/);
+});
+
+test("Braucht: entfernt der Mensch die Zeile, erfährt der Agent, dass der Hinweis nicht mehr gilt", async () => {
+  const c = cfg();
+  await wartet(c, { 120: OFFEN });
+  assert.match((await wartet(c, {}, "ohne")).run!, /PHASE=check/);
+  assert.match(auftrag(c), /Hinweis, dass das Issue wartet, gilt nicht mehr/);
+});
+
+test("Braucht: scheitert der Hinweis, kommt er im nächsten Durchlauf", async () => {
+  const c = cfg();
+  commentError = "gestört";
+  try { assert.equal((await wartet(c, { 120: OFFEN })).run, undefined); } finally { commentError = ""; }
+  assert.match((await wartet(c, { 120: OFFEN })).comment, /wartet noch/);
+  assert.equal((await wartet(c, { 120: OFFEN })).comment, "");
 });
 
 test("Braucht: ein abgelehntes Issue mit Antwort wartet in „Neu“ und startet danach", async () => {
