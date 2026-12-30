@@ -207,7 +207,7 @@ Innerhalb einer Minute übernimmt die Factory. Den Fortschritt siehst du auf dem
 | **In Arbeit** | Ein zweiter Agent entwickelt: Architektur, Umsetzung, Tests | – |
 | **Code-Review** | Nur mit `inspectModel`: Ein eigener Agent begutachtet den Code des Pull Requests. Blockierende Befunde gehen zurück in die Arbeit (höchstens zweimal in Folge). Bleiben welche offen, landet der PR ohne Abnahme mit „Code-Review nicht bestanden“ bei dir | – |
 | **Abnahme** | Ein dritter, unabhängiger Agent testet die Szenarien im Browser. Der Entwickler-Agent hat sie nie gesehen. Findet er Fehler, geht es zurück in die Arbeit (höchstens zweimal). Ist es danach immer noch nicht bestanden, landet der PR mit dem deutlichen Hinweis „Abnahme nicht bestanden“ bei dir | – |
-| **Review** | Pull Request mit Belegen und Vorschau ist fertig | Prüfen und mergen |
+| **Review** | Pull Request mit Belegen und Vorschau ist fertig | Prüfen und mergen (mit `autoMerge` nur, wenn das Issue dich darum bittet) |
 | **Fertig** | Gemergt | – |
 | **Fehlgeschlagen** | Technisch hängen geblieben | Im Issue kommentieren, dann versucht die Factory es erneut |
 
@@ -229,7 +229,32 @@ Standardmäßig läuft eine Vorschau gleichzeitig (`preview.max`). Nach Merge od
 
 > Ohne Domain läuft die Vorschau über einfaches HTTP. Das Passwort hält Zufallsbesucher fern, wird aber unverschlüsselt übertragen. Richte deshalb am besten HTTPS ein (Schritt 6b) und zeig über die Vorschau keine echten Kundendaten.
 
-Gefällt dir etwas nicht, schreib es ins Issue. Die Factory arbeitet dann am selben Pull Request weiter. Passt alles, mergst du. **Gemergt wird immer von dir, nie von der Factory.**
+Gefällt dir etwas nicht, schreib es ins Issue. Die Factory arbeitet dann am selben Pull Request weiter. Passt alles, mergst du. Ein Agent mergt nie. Der Runner mergt nur, wenn du es für das Repo einschaltest (nächster Abschnitt).
+
+### Automatischer Merge (Standard: aus, nur in diesem Fork)
+
+In `config.json` je Repo einschalten, Voraussetzung ist `inspectModel`:
+
+```json
+"autoMerge": {
+  "besitzer/repo": {
+    "on": true,
+    "checks": ["lint", "test"],
+    "manual": ["^deploy/", "(^|/)Dockerfile$"],
+    "ci": { "required": ["Tests"], "ignore": ["^docs/", "^[^/]+\\.md$"] }
+  }
+}
+```
+
+- `checks`: Diese Checks müssen in `.factory/setup.json` stehen und grün sein.
+- `manual`: weitere Pfade, die immer du mergst. Immer dabei sind `.factory/`, `.github/`, `.claude/`, `CLAUDE.md`, `AGENTS.md`, gitleaks-Ausnahmen, `docs/stack.md` und Specs.
+- `ci`: Pflicht-Jobs auf GitHub. `ignore` sind Pfade, bei denen die CI nicht startet; das zählt nur, wenn alle geänderten Dateien darunter fallen. Hat das Repo eine CI und fehlt `ci`, wird nicht gemergt.
+
+Ablauf für ein Issue in „Review“: Code-Review und Abnahme müssen genau diesen Commit bestanden haben. Der Runner arbeitet den Standard-Branch ein, falls er sich bewegt hat, und startet dann einen Prüflauf ohne Agent und ohne Zugangsdaten. Ist er grün und die CI ebenso, mergt er genau diesen Commit. Je Repo läuft immer nur ein Merge. Ausgeliefert wird damit nichts.
+
+Du behältst die Hand darauf: Das Label `manuell` am Issue schaltet den Merge ab, ein Kommentar im Issue löst wie immer einen neuen Bau aus, ein Kommentar oder Review am Pull Request hält den Merge an. Wartet der Pull Request auf dich, steht der Grund einmal im Issue. Pull Requests, die beim Einschalten schon in „Review“ liegen, mergst du selbst.
+
+Vor dem Einschalten braucht das Repo das Label `manuell`: `scripts/add-repo.sh <repo>` erneut ausführen. Zum Abschalten `on` auf `false` setzen, das gilt ab dem nächsten Durchlauf.
 
 ## 11. Messen und verbessern
 
@@ -272,6 +297,7 @@ Die Konfiguration liegt in `/etc/software-factory/config.json`. Die wichtigsten 
 | `containerCpus` | leer (unbegrenzt) | CPU-Grenze pro Agent-Container als Text, z. B. `"1.5"`. Höchstens so viele wie der Server Kerne hat, sonst startet kein Job. Nur in diesem Fork |
 | `inspectModel` | leer (aus) | Modell für das Code-Review zwischen Bau und Abnahme, z. B. `opus`. Es gilt immer nur für genau den begutachteten Commit. Vor dem Einschalten braucht jedes Repo das Label `factory:inspecting`: `scripts/add-repo.sh <repo>` erneut ausführen. Nur in diesem Fork |
 | `resolveConflicts` | `false` | Kollidiert ein Pull Request im Review mit dem Standard-Branch, arbeitet ihn ein Bau-Lauf ein. Danach laufen Code-Review und Abnahme erneut. Höchstens ein Lauf je Stand des Standard-Branches, nie bei offenen Befunden oder unbeantworteten Kommentaren. Vor dem Einschalten prüfen, ob noch Issues mit „nicht bestanden, du entscheidest“ im Review liegen: Diesen Vermerk kennt der Runner erst bei Läufen ab dieser Fassung. Nur in diesem Fork |
+| `autoMerge` | leer (aus) | Automatischer Merge je Repo, siehe Abschnitt 10. Nur in diesem Fork |
 | `e2eWorkers` | leer | Wie viele Browser-Tests je Container gleichzeitig laufen. Kommt als `E2E_WORKERS` an und wirkt nur, wenn die `playwright.config.ts` des Repos die Variable liest. Nur in diesem Fork |
 | `preview.max` | `1` | Gleichzeitige Vorschauen |
 | `preview.domain` | leer | Subdomain für HTTPS-Vorschauen (Schritt 6b) |
@@ -314,7 +340,7 @@ Der Standard `maxParallel: 2` passt zum KVM 2: zwei Läufe mit je bis zu 3 GB pl
 ## Was die Factory nie tut
 
 - Sie ändert nie deine Spec.
-- Sie mergt nie selbst.
+- Kein Agent mergt. Der Runner mergt nur in Repos, für die du `autoMerge` einschaltest, und liefert nie aus.
 - Sie rät nicht bei Unklarheiten, sondern fragt im Issue nach.
 - Sie meldet nie „bestanden“, wenn die Checks nicht grün sind oder ein Testszenario durchfällt.
 - Sie arbeitet nur in Repos, die du mit `add-repo.sh` angebunden hast.

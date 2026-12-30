@@ -386,6 +386,15 @@ let mergeable = "MERGEABLE";
 let baseSha = ""; // Stand des Standard-Branches, leer = wie der Job-Branch
 let behindBy = 0;
 let compareErrors = 0; // so viele Vergleiche scheitern
+// Automatischer Merge: Stand des PR und Antworten von GitHub
+let prInfo: any = {};
+let mergedPr = false;
+let baseChecks: Record<string, string> = { test: "npm test" };
+let workflows = false;
+let checkRuns: any[] = [];
+let parents: string[] = [];
+let mergeError = "";
+let updateError = "";
 let commentError = "";
 let dockerError = "";
 let exited: any = null; // ein beendeter Container für tick
@@ -399,15 +408,26 @@ let viewed: any = null; // Stand des Issues beim Nachladen, sonst wie in der Lis
     if (cmd[0] === "gh" && cmd[1] === "issue" && cmd[2] === "list") out = JSON.stringify(cmd.includes("open") ? openIssues : []);
     if (cmd[0] === "gh" && cmd[1] === "pr" && cmd[2] === "list") out = openPr && cmd.includes("open") ? '[{"number":1,"url":"https://x/pull/1","state":"OPEN","mergeable":"' + mergeable + '"}]' : "[]";
     if (cmd[0] === "gh" && cmd[1] === "api" && String(cmd[2]).includes("/git/ref/heads/")) out = (baseSha && !String(cmd[2]).includes("/heads/factory/") ? baseSha : headSha) + "\n";
+    if (cmd[0] === "gh" && cmd[1] === "pr" && cmd[2] === "list" && mergedPr && cmd.includes("merged")) out = '[{"number":1,"url":"https://x/pull/1","state":"MERGED"}]';
+    if (cmd[0] === "gh" && cmd[1] === "pr" && cmd[2] === "view") {
+      out = JSON.stringify({ number: 1, url: "https://x/pull/1", mergeable, isDraft: false, isCrossRepository: false, baseRefName: "main", headRefOid: headSha, comments: [], reviews: [], ...prInfo });
+    }
+    const api = cmd[0] === "gh" && cmd[1] === "api" ? cmd.find((x) => x.startsWith("repos/")) ?? "" : "";
+    if (api.endsWith("/merges") && !updateError) { headSha = "neu1111"; out = JSON.stringify({ sha: headSha, parents: parents.map((sha) => ({ sha })) }); behindBy = 0; }
+    if (/\/commits\/\w+$/.test(api)) out = JSON.stringify({ parents: parents.map((sha) => ({ sha })) });
+    if (api.includes("/check-runs")) out = JSON.stringify({ check_runs: checkRuns });
+    if (api.endsWith("/contents/.github/workflows")) out = workflows ? '[{"name":"ci.yml"}]' : "";
+    if (/\/pulls\/1\/merge$/.test(api) && !mergeError) { mergedPr = true; out = '{"merged":true,"sha":"fertig1"}'; }
     const path = String(cmd[2]);
     if (cmd[1] === "api" && path === "repos/a/b") out = JSON.stringify({ default_branch: "main" });
     if (cmd[1] === "api" && path.includes("/contents/.factory/setup.json"))
-      out = JSON.stringify({ content: Buffer.from(JSON.stringify({ protected: protectedPaths })).toString("base64") });
+      out = JSON.stringify({ content: Buffer.from(JSON.stringify({ protected: protectedPaths, checks: baseChecks })).toString("base64") });
     if (cmd[1] === "api" && path.includes("/compare/")) out = JSON.stringify({ files: changed, behind_by: behindBy });
     if (cmd[0] === "gh" && cmd[1] === "pr" && cmd[2] === "diff") out = "src/app/page.tsx\n";
     if (cmd[0] === "docker" && cmd[1] === "ps" && cmd.includes("label=software-factory=1") && exited) out = "sf-a-b-7\n";
     if (cmd[0] === "docker" && cmd[1] === "inspect" && exited) out = JSON.stringify([exited]);
-    const err = cmd[1] === "issue" && cmd[2] === "comment" ? commentError : cmd[0] === "docker" && cmd[1] === "run" ? dockerError : path.includes("/compare/") && compareErrors > 0 && compareErrors-- ? "HTTP 502" : path.includes("/git/ref/heads/factory/") ? refError : path.includes("/contents/.factory/setup.json") ? setupError : cmd[1] === "issue" && cmd[2] === "edit" ? labelError : "";
+    const mergeErr = api.endsWith("/merges") ? updateError : /\/pulls\/1\/merge$/.test(api) ? mergeError : api.endsWith("/contents/.github/workflows") && !workflows ? "Not Found (HTTP 404)" : "";
+    const err = mergeErr || (cmd[1] === "issue" && cmd[2] === "comment" ? commentError : cmd[0] === "docker" && cmd[1] === "run" ? dockerError : path.includes("/compare/") && compareErrors > 0 && compareErrors-- ? "HTTP 502" : path.includes("/git/ref/heads/factory/") ? refError : path.includes("/contents/.factory/setup.json") ? setupError : cmd[1] === "issue" && cmd[2] === "edit" ? labelError : "");
     return {
       stdout: new Blob([out]).stream(), stderr: new Blob([err]).stream(), kill() {},
       exited: (async () => { if (opts.stdin instanceof Blob) call.stdin = await opts.stdin.text(); return err ? 1 : 0; })(),
@@ -609,7 +629,7 @@ async function start(c: Config, stage: string, body: string, comments: any[] = [
   let step = "";
   try { step = readFileSync(join(c.dataDir, "jobs", "a__b__7", "pocock-step"), "utf8"); } catch {}
   return {
-    run: calls.find((x) => x.cmd[0] === "docker" && x.cmd[1] === "run")?.cmd.join(" "), step,
+    run: calls.find((x) => x.cmd[0] === "docker" && x.cmd[1] === "run" && x.cmd[2] === "-d")?.cmd.join(" "), step,
     comment: calls.filter((x) => x.cmd[1] === "issue" && x.cmd[2] === "comment").map((x) => x.stdin).join(),
   };
 }
@@ -1186,6 +1206,283 @@ test("Statistik: lässt sie sich nicht schreiben, wird der Lauf trotzdem abgesch
   mkdirSync(join(c.dataDir, "metrics.jsonl")); // wie eine volle Platte: Schreiben scheitert
   await assert.rejects(finishRun("build", {}, 143, undefined, undefined, "B", c)); // nur die Testhilfe liest die Datei
   assert.ok(calls.some((x) => x.cmd[0] === "docker" && x.cmd[1] === "rm"));
+});
+
+// ---------- Automatischer Merge ----------
+
+const AUTO = { ...INSPECT, ...KONFLIKT, autoMerge: { "a/b": { on: true, checks: ["test"] } } };
+const mergeStand = (c: Config) => { try { return JSON.parse(readFileSync(join(c.dataDir, "state", "a__b__7.merge.json"), "utf8")); } catch { return null; } };
+const gemergt = () => calls.find((x) => x.cmd.some((y) => /^repos\/a\/b\/pulls\/1\/merge$/.test(y)))?.cmd.join(" ");
+const eingearbeitet = () => calls.find((x) => x.cmd.some((y) => y === "repos/a/b/merges"))?.cmd.join(" ");
+/** Ein PR, den Code-Review und Abnahme auf `headSha` bestanden haben */
+async function abgenommen(extra: Partial<Config> = {}) {
+  const c = cfg({ ...AUTO, ...extra } as Partial<Config>);
+  await start(c, "accepting", "B", [GEBAUT]);
+  await inspected(c, PASSED);
+  await start(c, "accepting", "B", [GEBAUT, GEPRUEFT]);
+  await finishRun("accept", { "status.json": '{"status":"review"}', "claude.jsonl": result() }, 0, undefined, undefined, "B", c, "new", headSha);
+  return c;
+}
+/** Ergebnis der Merge-Prüfung ohne Agent */
+async function geprueft(c: Config, ok = true, sha = headSha, reason?: string) {
+  const dir = join(c.dataDir, "merge", "a__b__7");
+  mkdirSync(dir, { recursive: true });
+  if (!reason) writeFileSync(join(dir, "verify.json"), JSON.stringify({ ok, sha, results: [{ name: "test", exit: ok ? 0 : 1, tail: ok ? "" : "Test kaputt Bearer abcdefghijklmnopqrstuvwxyz" }] }));
+  await finish(c, { name: "sf-a-b-7", repo: "a/b", issue: 7, phase: "merge", mode: "new", sha, running: false, startedAt: "2026-11-11T10:00:00Z", finishedAt: "2026-11-11T10:05:00Z", exitCode: ok ? 0 : 1 }, reason);
+}
+const runde = (c: Config, comments: any[] = [FERTIG], ...labels: string[]) => start(c, "review", "B", comments, ...labels);
+async function autoTest(f: () => Promise<void>) {
+  baseSha = "main111";
+  try { await mitPr(f); } finally {
+    baseSha = ""; headSha = "abc1234"; mergeable = "MERGEABLE"; behindBy = 0; prInfo = {}; mergedPr = false; baseChecks = { test: "npm test" };
+    workflows = false; checkRuns = []; parents = []; mergeError = ""; updateError = ""; changed = [];
+  }
+}
+
+test("Auto-Merge: erst eigene Prüfung ohne Agent und ohne Zugangsdaten, dann Merge auf genau diesen Commit", () => autoTest(async () => {
+  const c = await abgenommen();
+  const r = await runde(c);
+  assert.match(r.run!, /sf\.phase=merge .*sf\.sha=abc1234/);
+  assert.match(r.run!, /merge-check\.sh/);
+  assert.doesNotMatch(r.run!, /GH_TOKEN|CLAUDE_CODE|ANTHROPIC|PHASE=/);
+  assert.equal(gemergt(), undefined);
+  await geprueft(c);
+  const zwei = await runde(c);
+  assert.match(gemergt()!, /-X PUT .*sha=abc1234 .*merge_method=merge/);
+  assert.match(zwei.comment, /Automatisch gemergt/);
+  assert.ok(calls.some((x) => x.cmd.includes("factory:done")));
+  assert.equal(mergeStand(c), null);
+  assert.deepEqual(readFileSync(join(c.dataDir, "metrics.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l)).filter((m) => m.phase === "merge").map((m) => m.status), ["verified", "merged"]);
+}));
+
+test("Auto-Merge: aus, ohne Code-Review, mit Label manuell, ungelöst oder ohne Nachweis passiert nichts", () => autoTest(async () => {
+  for (const extra of [{ autoMerge: undefined }, { autoMerge: { "a/b": { on: false } } }, { autoMerge: { "a/c": { on: true } } }]) {
+    const c = await abgenommen(extra as any), r = await runde(c);
+    assert.equal(r.run, undefined); assert.equal(r.comment, "");
+  }
+  const m = await abgenommen(), r = await runde(m, [FERTIG], "manuell");
+  assert.equal(r.run, undefined); assert.equal(r.comment, "");
+  assert.equal((await runde(cfg(AUTO as any))).run, undefined); // Altbestand
+  const u = cfg(AUTO as any);
+  await finishRun("accept", { "status.json": '{"status":"review","unresolved":true}', "claude.jsonl": result() }, 0, undefined, undefined, "B", u, "new", headSha);
+  assert.equal((await runde(u)).run, undefined);
+  const o = await abgenommen(); o.inspectModel = "";
+  assert.equal((await runde(o)).run, undefined);
+}));
+
+test("Auto-Merge: ein fremder Commit nach der Abnahme oder nach der Prüfung geht an den Menschen", () => autoTest(async () => {
+  for (const nachPruefung of [false, true]) {
+    headSha = "abc1234";
+    const c = await abgenommen();
+    if (nachPruefung) { await runde(c); await geprueft(c); }
+    headSha = "fremd99";
+    const r = await runde(c);
+    assert.equal(r.run, undefined); assert.equal(gemergt(), undefined);
+    assert.match(r.comment, /Nicht automatisch gemergt/);
+    assert.equal((await runde(c)).comment, ""); // nur ein Hinweis
+  }
+}));
+
+test("Auto-Merge: der Hauptzweig wird eingearbeitet und neu geprüft, Review und Abnahme gelten weiter", () => autoTest(async () => {
+  const c = await abgenommen();
+  await runde(c); await geprueft(c);
+  baseSha = "main222"; behindBy = 1; parents = ["abc1234", "main222"];
+  await runde(c);
+  assert.match(eingearbeitet()!, /base=factory\/7 .*head=main222/);
+  assert.equal(gemergt(), undefined);
+  const r = await runde(c);
+  assert.match(r.run!, /sf\.phase=merge .*sf\.sha=neu1111/);
+  await geprueft(c);
+  await runde(c);
+  assert.match(gemergt()!, /sha=neu1111/);
+}));
+
+test("Auto-Merge: Absturz nach dem Einarbeiten wird erkannt, ein anderer Merge nicht", () => autoTest(async () => {
+  for (const [eltern, laeuft] of [[["abc1234", "main222"], true], [["abc1234", "boese00"], false], [["andere0", "main222"], false]] as const) {
+    headSha = "abc1234"; baseSha = "main111"; behindBy = 0;
+    const c = await abgenommen();
+    writeFileSync(join(c.dataDir, "state", "a__b__7.merge.json"), JSON.stringify({ ...mergeStand(c), intent: { head: "abc1234", base: "main222" } }));
+    headSha = "neu1111"; baseSha = "main222"; parents = [...eltern];
+    const r = await runde(c);
+    assert.equal(!!r.run, laeuft, eltern.join());
+    if (!laeuft) assert.match(r.comment, /Nicht automatisch gemergt/);
+  }
+}));
+
+test("Auto-Merge: bewegt sich der Hauptzweig unmittelbar vor dem Merge, wird nicht gemergt", () => autoTest(async () => {
+  const c = await abgenommen();
+  await runde(c); await geprueft(c);
+  let abfragen = 0;
+  const spawn = (globalThis as any).Bun.spawn;
+  (globalThis as any).Bun.spawn = (cmd: string[], o: any) => { if (String(cmd[2]).endsWith("/git/ref/heads/main") && ++abfragen === 2) baseSha = "main222"; return spawn(cmd, o); };
+  try { await runde(c); } finally { (globalThis as any).Bun.spawn = spawn; }
+  assert.ok(abfragen >= 2);
+  assert.equal(gemergt(), undefined);
+}));
+
+test("Auto-Merge: ein Kommentar des Menschen geht vor, am Issue als Wunsch, am Pull Request als Halt", () => autoTest(async () => {
+  const c = await abgenommen();
+  await runde(c); await geprueft(c);
+  assert.match((await runde(c, [FERTIG, k("9", "Bitte blau")])).run!, /sf\.mode=change-request/);
+  assert.equal(gemergt(), undefined);
+  assert.equal(mergeStand(c), null); // ein neuer Bau braucht neue Nachweise
+  for (const info of [{ comments: [k("20", "Moment noch")] }, { reviews: [{ author: { login: "bot" }, state: "CHANGES_REQUESTED", body: "" }] }, { isDraft: true }, { baseRefName: "anders" }, { isCrossRepository: true }]) {
+    prInfo = info;
+    const d = await abgenommen(), r = await runde(d);
+    assert.equal(r.run, undefined, JSON.stringify(info));
+    assert.match(r.comment, /Nicht automatisch gemergt/);
+  }
+  prInfo = { comments: [k("21", "<!-- software-factory:preview -->\nVorschau"), { ...k("22", "egal"), author: { login: "fremd" } }] };
+  assert.match((await runde(await abgenommen())).run!, /sf\.phase=merge/);
+}));
+
+test("Auto-Merge: heikle Pfade, zu viele Dateien und fehlende Pflicht-Checks entscheidet der Mensch", () => autoTest(async () => {
+  for (const filename of [".factory/setup.json", ".github/workflows/ci.yml", ".claude/settings.json", "CLAUDE.md", "AGENTS.md", ".gitleaksignore", "docs/stack.md", "features/PROJ-1-x/spec.md", "deploy/up.sh"]) {
+    changed = [{ filename }];
+    const c = await abgenommen({ autoMerge: { "a/b": { on: true, manual: ["^deploy/"] } } }), r = await runde(c);
+    assert.equal(r.run, undefined, filename);
+    assert.ok(r.comment.includes(filename));
+  }
+  changed = [{ filename: "a.txt", previous_filename: "CLAUDE.md" }];
+  assert.equal((await runde(await abgenommen())).run, undefined);
+  changed = Array.from({ length: 300 }, (_, i) => ({ filename: `src/${i}.ts` }));
+  assert.equal((await runde(await abgenommen())).run, undefined);
+  changed = [];
+  baseChecks = { lint: "x" };
+  assert.match((await runde(await abgenommen())).comment, /test/);
+}));
+
+test("Auto-Merge: rot wird einmal wiederholt, dann entscheidet der Mensch, ohne Zugangsdaten im Kommentar", () => autoTest(async () => {
+  const c = await abgenommen();
+  await runde(c); await geprueft(c, false);
+  assert.match((await runde(c)).run!, /sf\.phase=merge/);
+  await geprueft(c, false);
+  const r = await runde(c);
+  assert.equal(r.run, undefined); assert.equal(gemergt(), undefined);
+  assert.match(r.comment, /Test kaputt/);
+  assert.doesNotMatch(r.comment, /abcdefghijklmnopqrstuvwxyz/);
+  const d = await abgenommen();
+  await runde(d); await geprueft(d, false, headSha, "Zeitlimit überschritten.");
+  await runde(d); // gestartet, Container verschwunden
+  assert.match((await runde(d)).comment, /Nicht automatisch gemergt/);
+  const e = await abgenommen(); // ein Ergebnis für einen anderen Commit zählt nicht
+  await runde(e); await geprueft(e, true, "andere0");
+  await runde(e);
+  assert.equal(gemergt(), undefined);
+}));
+
+test("Auto-Merge: CI muss auf diesem Commit grün sein, fehlen darf sie nur bei reiner Doku", () => autoTest(async () => {
+  workflows = true;
+  const ohne = await abgenommen(); // CI vorhanden, aber nicht eingestellt
+  assert.match((await runde(ohne)).comment, /CI/);
+  const regel = { autoMerge: { "a/b": { on: true, ci: { required: ["Tests", "E2E"], ignore: ["^docs/", "^[^/]+\\.md$"] } } } };
+  const bereit = async () => { const c = await abgenommen(regel); await runde(c); await geprueft(c); return c; };
+  const lauf = (name: string, conclusion: string | null, started_at = "2026-01-01T00:00:00Z") => ({ name, status: conclusion ? "completed" : "in_progress", conclusion, started_at });
+  changed = [{ filename: "src/a.py" }];
+  for (const [runs, merge, meldet] of [
+    [[], false, false],
+    [[lauf("Tests", "success")], false, false],
+    [[lauf("Tests", "success"), lauf("E2E", null)], false, false],
+    [[lauf("Tests", "success"), lauf("E2E", "failure")], false, true],
+    [[lauf("Tests", "success"), lauf("E2E", "success"), lauf("E2E", "failure", "2026-01-02T00:00:00Z")], false, true],
+    [[lauf("Tests", "success"), lauf("E2E", "failure"), lauf("E2E", "success", "2026-01-02T00:00:00Z")], true, false],
+  ] as const) {
+    mergedPr = false; checkRuns = [...runs];
+    const c = await bereit(), r = await runde(c);
+    assert.equal(!!gemergt(), merge, JSON.stringify(runs));
+    assert.equal(/Nicht automatisch/.test(r.comment), meldet, JSON.stringify(runs));
+  }
+  mergedPr = false; checkRuns = [];
+  const alt = await bereit();
+  writeFileSync(join(alt.dataDir, "state", "a__b__7.merge.json"), JSON.stringify({ ...mergeStand(alt), since: Date.now() - 3 * 3600_000 }));
+  assert.match((await runde(alt)).comment, /CI/); // nie gestartet: kein stilles Warten
+  changed = [{ filename: "docs/a.md" }, { filename: "README.md" }];
+  await runde(await bereit());
+  assert.ok(gemergt());
+  mergedPr = false; changed = [{ filename: "docs/a.md" }, { filename: "src/x.md" }];
+  await runde(await bereit());
+  assert.equal(gemergt(), undefined);
+}));
+
+test("Auto-Merge: je Repo nur einer, der älteste zuerst, ein wartender Mensch-Fall hält die anderen nicht auf", () => autoTest(async () => {
+  const c = await abgenommen();
+  const zweiter = () => { for (const f of ["merge", "inspect", "json"]) { const n = f === "json" ? "json" : `${f}.json`; writeFileSync(join(c.dataDir, "state", `a__b__8.${n}`), readFileSync(join(c.dataDir, "state", `a__b__7.${n}`))); } };
+  zweiter();
+  const beide = async (...labels: string[]) => {
+    setFactoryLogin("bot"); setContainerUid(-1); c.repos = ["a/b"]; c.maxParallel = 3;
+    const i7 = { ...labeled("factory", "factory:review", ...labels), comments: [FERTIG] };
+    openIssues = [{ ...i7, ...labeled("factory", "factory:review"), number: 8, comments: [FERTIG] }, i7];
+    calls.length = 0;
+    const spawn = (globalThis as any).Bun.spawn;
+    (globalThis as any).Bun.spawn = (cmd: string[], o: any) => { if (cmd[1] === "issue" && cmd[2] === "view") viewed = { state: "OPEN", ...openIssues.find((i) => String(i.number) === cmd[3]) }; return spawn(cmd, o); };
+    try { await tick(c); } finally { openIssues = []; viewed = null; (globalThis as any).Bun.spawn = spawn; }
+    return calls.filter((x) => x.cmd[1] === "run" && x.cmd.includes("sf.phase=merge")).map((x) => x.cmd.find((y) => y.startsWith("sf.issue="))).join();
+  };
+  assert.equal(await beide(), "sf.issue=7");
+  assert.equal(await beide("manuell"), "sf.issue=8");
+}));
+
+test("Auto-Merge: Konflikt geht in den Konflikt-Lauf, scheiternde Aufrufe enden mit einem Hinweis statt still", () => autoTest(async () => {
+  const k1 = await abgenommen();
+  mergeable = "CONFLICTING";
+  assert.match((await runde(k1)).run!, /sf\.mode=conflict/);
+  const k2 = await abgenommen({ resolveConflicts: false });
+  assert.match((await runde(k2)).comment, /Konflikt/);
+  mergeable = "UNKNOWN";
+  const u = await abgenommen(), ru = await runde(u);
+  assert.equal(ru.run, undefined); assert.equal(ru.comment, "");
+  mergeable = "MERGEABLE";
+  const c = await abgenommen();
+  await runde(c); await geprueft(c);
+  mergeError = "HTTP 405";
+  let hinweise = 0;
+  for (let i = 0; i < 5; i++) if (/Nicht automatisch gemergt/.test((await runde(c)).comment)) hinweise++;
+  assert.equal(hinweise, 1);
+  mergeError = "";
+  const v = await abgenommen();
+  behindBy = 1; updateError = "Merge conflict (HTTP 409)";
+  assert.equal((await runde(v)).comment, ""); // GitHub meldet den Konflikt gleich, dann greift der Konflikt-Lauf
+  updateError = "HTTP 403";
+  hinweise = 0;
+  for (let i = 0; i < 5; i++) if (/Nicht automatisch gemergt/.test((await runde(v)).comment)) hinweise++;
+  assert.equal(hinweise, 1);
+}));
+
+test("Auto-Merge bei pocock: eine geänderte Spec wird nicht gemergt", () => autoTest(async () => {
+  const c = cfg({ ...AUTO, workflow: "pocock" } as any);
+  pin(c, "B", "factory:new");
+  await start(c, "accepting", "B", [GEBAUT]);
+  await inspected(c, PASSED);
+  await start(c, "accepting", "B", [GEBAUT, GEPRUEFT]);
+  await finishRun("accept", { "status.json": '{"status":"review"}', "claude.jsonl": result() }, 0, undefined, undefined, "B", c, "new", headSha);
+  const r = await start(c, "review", "anderer Text", [FERTIG]);
+  assert.equal(r.run, undefined);
+  assert.match(r.comment, /Spec/);
+  assert.match((await runde(c)).run!, /sf\.phase=merge/);
+}));
+
+test("Auto-Merge: die Abnahme sagt, wer mergt", () => {
+  const dir = tmp(), log = join(dir, "log");
+  writeFileSync(join(dir, "gh"), `#!/bin/bash\ncat >> "${log}"\n`, { mode: 0o755 });
+  const meldet = (AUTO_MERGE: string) => { writeFileSync(log, "");
+    const r = spawnSync("bash", [join(import.meta.dirname, "..", "image", "bin", "factory-report"), "accepted", "ok", "--pr", "https://x/pull/1"], { input: "", encoding: "utf8", env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, REPO: "a/b", ISSUE: "7", PHASE: "accept", FACTORY_WORK: dir, AUTO_MERGE } });
+    assert.equal(r.status, 0, r.stderr); return readFileSync(log, "utf8"); };
+  assert.match(meldet("1"), /mergt ihn dann selbst.*manuell/);
+  assert.match(meldet(""), /Review und Merge machst du/);
+});
+
+test("Merge-Prüfung im Container: genau der verlangte Commit, sonst rot", () => {
+  const work = tmp(), repo = join(work, "repo"), bin = join(work, "bin");
+  mkdirSync(repo); mkdirSync(bin);
+  const g = (...a: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...a], { cwd: repo, encoding: "utf8" }).trim();
+  g("init", "-q"); mkdirSync(join(repo, ".factory")); writeFileSync(join(repo, ".factory/setup.json"), '{"install":"echo da > ../installiert","checks":{"a":"true"}}');
+  g("add", "."); g("commit", "-qm", "eins"); const eins = g("rev-parse", "HEAD"); g("commit", "-qm", "zwei", "--allow-empty");
+  writeFileSync(join(bin, "factory-verify"), `#!/bin/bash\ngit rev-parse HEAD > "${work}/geprueft"\n`, { mode: 0o755 });
+  const lauf = (sha: string) => spawnSync("bash", [join(import.meta.dirname, "..", "image", "merge-check.sh")], { encoding: "utf8", env: { ...process.env, HOME: work, PATH: `${bin}:${process.env.PATH}`, FACTORY_WORK: work, MERGE_SHA: sha } }).status;
+  assert.equal(lauf(eins), 0);
+  assert.equal(readFileSync(join(work, "geprueft"), "utf8").trim(), eins);
+  assert.ok(readFileSync(join(work, "installiert"), "utf8"));
+  assert.notEqual(lauf("0".repeat(40)), 0);
 });
 
 test("Beide Playbooks erklären das Einarbeiten gleich, der Abschluss von pocock verweist darauf", () => {

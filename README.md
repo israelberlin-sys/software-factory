@@ -13,7 +13,7 @@ Eine Software Factory mit Claude Code, die rund um die Uhr auf deinem eigenen Se
 1. Du schreibst lokal mit Claude Code die Spec (`/write-spec`), prüfst sie und pushst sie.
 2. Du übergibst sie mit `/to-factory` an die Factory. Das legt ein GitHub Issue mit Label `factory` an, das auf die Spec zeigt.
 3. Ein Agent auf deinem Server prüft die Spec und schreibt Testszenarien. Ein zweiter Agent entwickelt: Architektur, Umsetzung, Tests, Pull Request mit Belegen (Checks, Screenshots, getroffene Annahmen). Ein dritter, unabhängiger Agent nimmt das Ergebnis mit den Testszenarien ab, die der Entwickler nie gesehen hat. Ist etwas unklar, fragt die Factory im Issue nach und macht weiter, sobald du antwortest.
-4. Du prüfst den Pull Request und mergst. **Gemergt wird immer von dir.**
+4. Du prüfst den Pull Request und mergst. Auf Wunsch mergt je Repo der Runner selbst, sobald alle Nachweise vorliegen (`autoMerge`, Standard: aus). Ein Agent mergt nie.
 
 Bugs gehen auch ohne Spec: Issue mit Label `factory` anlegen und beschreiben, was falsch ist und was du erwartest. Ebenso kleine Änderungen an Vorhandenem, wenn der Titel mit `Änderung:` beginnt und Ist und Soll beschrieben sind.
 
@@ -40,7 +40,7 @@ Eigener Docker-Container pro Issue
         └─ fertig?  → Pull Request mit Checks + Screenshots
                           │
                           ▼
-                    Du reviewst und mergst
+                    Du reviewst und mergst (oder der Runner, siehe `autoMerge`)
 ```
 
 - **Runner** (`runner/`): kleiner Dienst auf dem Server. Holt Issues, startet Container, setzt Labels und Board-Status. Schreibt selbst keinen Code.
