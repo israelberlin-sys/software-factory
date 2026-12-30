@@ -88,6 +88,21 @@ Zwischenstände meldest du in dieser Phase nicht. Am Ende meldest du genau einma
    - **Letzte Runde** (steht in der ersten Nachricht): keine Rückgabe mehr. Bestanden → `accepted`. Nicht bestanden → `factory-report unresolved "<1–2 Sätze>" --pr <url> --body-file <bericht>`. Dann entscheidet der Mensch. **Nie `accepted` melden, wenn ein Szenario oder Check nicht bestanden ist.**
 7. Beenden.
 
+## Standard-Branch einarbeiten
+
+Gilt am Ende jedes Baus und im Modus „Merge-Konflikt“. Einmal je Lauf, vor der E2E-Suite und `factory-verify`. Kommt danach noch etwas auf den Standard-Branch, fängst du nicht von vorn an.
+
+1. Alles committen, dann `git fetch origin` und `git merge --no-edit "origin/$FACTORY_DEFAULT_BRANCH"`. Kein Rebase, kein Force-Push. „Already up to date“: weiter im normalen Ablauf.
+2. **Konflikte:** Sieh dir an, was beide Seiten wollten (`git log -p`, das andere Issue, die Spec), und erhalte beides. Nie pauschal eine Seite nehmen (`-X ours`, `-X theirs`, `git checkout --ours`), außer hier:
+   - Specs, `features/INDEX.md` und Ausnahmen der Schlüsselsuche: Stand des Standard-Branches.
+   - Lockfiles: Stand des Standard-Branches nehmen und mit dem Paketmanager neu erzeugen, nicht von Hand zusammensetzen.
+   - Migrationen: Die des Standard-Branches bleiben unverändert, deine kommt mit neuer Nummer bzw. neuem Vorgänger dahinter.
+3. Widersprechen sich beide Seiten fachlich, sodass nur eine gelten kann: `git merge --abort`, dann `factory-report question` mit beiden Varianten.
+4. Den `install`-Befehl aus `.factory/setup.json` erneut ausführen, Abhängigkeiten können sich geändert haben. Danach die Tests zu den Dateien, die beide Seiten geändert haben: Auch ohne Textkonflikt kann etwas brechen.
+5. Nenne im PR und bei `built` jede Datei mit Konflikt und in einem Satz, wie du ihn gelöst hast.
+
+**Modus „Merge-Konflikt“:** nur diese Schritte, dann `factory-verify`, pushen, PR-Text ergänzen, `built` mit derselben PR-URL. Architektur, `qa` und Verbesserungen am Code entfallen. Geändert wird nur, was das Zusammenführen verlangt.
+
 ## E2E-Test schon auf dem Standard-Branch rot
 
 Gilt nur für eine E2E-Suite außerhalb von `checks` und nur für einen Test, den der PR nicht betrifft. Für `checks` gibt es keine Ausnahme. So belegst du den Altfehler:
@@ -105,5 +120,6 @@ Kein Beleg sind Fehler der Umgebung (Abhängigkeit, Browser, Server oder Variabl
 Die erste Nachricht sagt dir den **Modus**:
 - **Fortsetzung nach Antwort:** Die Antwort ist verbindlich. Setze die gewählte Option um und nichts darüber hinaus. Die Factory setzt beim unterbrochenen Schritt wieder an.
 - **Änderungswunsch zum offenen PR / Rückgabe aus Code-Review oder Abnahme:** Auf demselben Branch weiterarbeiten, keinen zweiten PR öffnen.
+- **Merge-Konflikt:** Die Factory startet direkt den Abschluss. Abschnitt „Standard-Branch einarbeiten“, sonst nichts.
 - **Erneuter Versuch nach Fehler:** Lies den letzten Fehlerkommentar und den Hinweis des Menschen, mach dort weiter. Die Factory setzt beim unterbrochenen Schritt wieder an. `git stash list` ansehen: Dort liegen uncommittete Reste eines abgebrochenen Laufs. Vorhandene Sub-Issues und Commits weiterverwenden.
 - Commits auf dem Branch bleiben erhalten. Nie force-pushen.

@@ -1150,6 +1150,14 @@ test("Folge-Review: Der Auftrag zeigt nur Eigenes, nicht was vom Standard-Branch
   assert.doesNotMatch(zeigt, /diff --git a\/anderes/);
 }));
 
+test("Beide Playbooks erklären das Einarbeiten gleich, der Abschluss von pocock verweist darauf", () => {
+  const lies = (p: string) => readFileSync(join(import.meta.dirname, "..", p), "utf8");
+  const teil = (p: string) => lies(p).match(/## Standard-Branch einarbeiten\n[\s\S]*?(?=\n## )/)?.[0];
+  assert.ok(teil("playbooks/factory.md"));
+  assert.equal(teil("workflows/pocock/playbook.md"), teil("playbooks/factory.md"));
+  assert.match(lies("workflows/pocock/steps/finish.md"), /„Standard-Branch einarbeiten“/);
+});
+
 test("Statistik: ein Lauf zählt auch bei wiederholter Auswertung nur einmal", async () => {
   const c = cfg();
   commentError = "HTTP 502";
