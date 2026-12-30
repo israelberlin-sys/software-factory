@@ -11,7 +11,7 @@
 import { existsSync, readFileSync } from "node:fs";
 
 type Run = {
-  t: string; repo: string; issue: number; phase: "check" | "build" | "accept"; mode?: string;
+  t: string; repo: string; issue: number; phase: "check" | "build" | "inspect" | "accept"; mode?: string;
   status: string; seconds: number | null; turns: number | null; costUsd: number | null; model?: string;
 };
 
@@ -37,7 +37,7 @@ const pct = (a: number, b: number) => (b ? `${Math.round((a / b) * 100)} %` : "�
 const usd = (x: number) => `${x.toFixed(2).replace(".", ",")} $`;
 
 const byPhase = (p: Run["phase"]) => runs.filter((r) => r.phase === p);
-const checks = byPhase("check"), builds = byPhase("build"), accepts = byPhase("accept");
+const checks = byPhase("check"), builds = byPhase("build"), inspects = byPhase("inspect"), accepts = byPhase("accept");
 
 // Pro Aufgabe (Repo + Issue): reine Laufzeit aller Läufe, bis Review erreicht wurde (mit oder ohne bestandene Abnahme)
 const tasks = new Map<string, Run[]>();
@@ -55,7 +55,8 @@ const summary = {
   laufzeitProAufgabeMedianSek: median(taskSeconds),
   laufzeitProAufgabeSchnittSek: avg(taskSeconds),
   pruefung: { laeufe: checks.length, freigegeben: checks.filter((r) => r.status === "approved").length, rueckfrage: checks.filter((r) => r.status === "question").length, abgelehnt: checks.filter((r) => r.status === "rejected").length },
-  entwicklung: { laeufe: builds.length, schnittSek: avg(builds.map((r) => r.seconds ?? 0)), schnittSchritte: avg(builds.map((r) => r.turns ?? 0)), aenderungswuensche: builds.filter((r) => r.mode === "change-request").length, rueckgabenAusAbnahme: builds.filter((r) => r.mode === "rework").length },
+  entwicklung: { laeufe: builds.length, schnittSek: avg(builds.map((r) => r.seconds ?? 0)), schnittSchritte: avg(builds.map((r) => r.turns ?? 0)), aenderungswuensche: builds.filter((r) => r.mode === "change-request").length, rueckgaben: builds.filter((r) => r.mode === "rework").length },
+  codeReview: { laeufe: inspects.length, bestanden: inspects.filter((r) => r.status === "accepting").length, zurueckgegeben: inspects.filter((r) => r.status === "working").length, nichtBestandenMensch: inspects.filter((r) => r.status === "unresolved").length },
   abnahme: { laeufe: accepts.length, bestanden: accepts.filter((r) => r.status === "review").length, zurueckgegeben: accepts.filter((r) => r.status === "working").length, nichtBestandenMensch: accepts.filter((r) => r.status === "unresolved").length, beimErstenMalBestanden: firstPass, mitAbnahme: firstAccept.length },
   fehlgeschlagen: runs.filter((r) => r.status === "failed").length,
   abgebrochen: runs.filter((r) => r.status === "aborted").length,
@@ -75,7 +76,8 @@ console.log(`  Rückfrage                  ${summary.pruefung.rueckfrage} (${pct
 console.log(`  abgelehnt                  ${summary.pruefung.abgelehnt} (${pct(summary.pruefung.abgelehnt, checks.length)})`);
 console.log(`\nEntwicklung                  ${builds.length} Läufe · Schnitt ${min(summary.entwicklung.schnittSek)} · ${Math.round(summary.entwicklung.schnittSchritte)} Schritte`);
 console.log(`  davon Änderungswünsche     ${summary.entwicklung.aenderungswuensche}`);
-console.log(`  davon Rückgaben Abnahme    ${summary.entwicklung.rueckgabenAusAbnahme}`);
+console.log(`  davon nach Rückgabe        ${summary.entwicklung.rueckgaben}`);
+if (inspects.length) console.log(`\nCode-Review                  ${inspects.length} Läufe\n  bestanden                  ${summary.codeReview.bestanden}\n  zurückgegeben              ${summary.codeReview.zurueckgegeben}\n  nicht bestanden (du entsch.) ${summary.codeReview.nichtBestandenMensch}`);
 console.log(`\nAbnahme                      ${accepts.length} Läufe`);
 console.log(`  beim ersten Mal bestanden  ${firstPass} von ${firstAccept.length} (${pct(firstPass, firstAccept.length)})`);
 console.log(`  zurückgegeben              ${summary.abnahme.zurueckgegeben}`);

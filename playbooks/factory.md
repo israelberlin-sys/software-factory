@@ -96,7 +96,7 @@ Danach beendest du die Arbeit.
 
 **Ehrlich einschätzen:** `Sicher` nur, wenn du gebaut hast, was die Spec verlangt, alle Checks grün sind und du es selbst gesehen hast. Sonst `Bitte genau prüfen` und warum.
 
-**Rückgabe aus der Abnahme:** Steht im Verlauf ein Kommentar „Abnahme nicht bestanden", behebe genau diese Befunde auf demselben Branch, prüfe erneut (`verifying`), pushe, aktualisiere den PR-Text und melde wieder `built`.
+**Rückgabe aus Code-Review oder Abnahme:** Steht als letzter Bericht im Verlauf „Code-Review nicht bestanden" oder „Abnahme nicht bestanden", behebe genau diese Befunde auf demselben Branch, prüfe erneut (`verifying`), pushe, aktualisiere den PR-Text und melde wieder `built`.
 
 Taucht im Bau eine echte Unklarheit auf, die die Prüfung nicht gesehen hat: Rückfrage (`question`) statt raten. Nach der Antwort geht es im Bau weiter.
 

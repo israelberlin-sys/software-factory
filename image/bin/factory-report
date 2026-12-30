@@ -8,6 +8,8 @@
 # Phase "Bau":      factory-report architecture | implementing | verifying  "<was du tust>"
 #                   factory-report built     "<Zusammenfassung>" --pr <url> [--body-file <datei>]   (PR offen, Abnahme folgt)
 #                   factory-report question  "..." --question "..."
+# Phase "Code-Review": factory-report passed   "<Zusammenfassung>" [--body-file <hinweise>]   (Abnahme folgt)
+#                   factory-report rework | unresolved   wie in der Abnahme
 # Phase "Abnahme":  factory-report accepted  "<Zusammenfassung>" --pr <url> --body-file <abnahmebericht>
 #                   factory-report rework    "<Zusammenfassung der Befunde>" --body-file <befunde>
 #                   factory-report unresolved "<Zusammenfassung>" --pr <url> --body-file <bericht>   (nur letzte Runde: nicht bestanden, Mensch entscheidet)
@@ -29,16 +31,23 @@ done
 STEP=""; UNRESOLVED=false
 case "$STAGE" in
   checking|approved|question|rejected|failed) STATUS="$STAGE" ;;
-  built) STATUS="accepting" ;;
+  built|passed) STATUS="accepting" ;;
   accepted|review) STATUS="review" ;;
   unresolved) STATUS="review"; UNRESOLVED=true ;;
   rework) STATUS="working" ;;
   architecture|implementing|verifying) STATUS="working"; STEP="$STAGE" ;;
-  *) echo "Unbekannter Stand '$STAGE'. Erlaubt: checking approved question rejected architecture implementing verifying built accepted rework unresolved failed" >&2; exit 2 ;;
+  *) echo "Unbekannter Stand '$STAGE'. Erlaubt: checking approved question rejected architecture implementing verifying built passed accepted rework unresolved failed" >&2; exit 2 ;;
 esac
-# In der Abnahme sind Zwischenschritte kein Statuswechsel: der Status bleibt "Abnahme"
-if [ "${PHASE:-build}" = "accept" ] && { [ "$STATUS" = "checking" ] || { [ "$STATUS" = "working" ] && [ "$STAGE" != "rework" ]; }; }; then
+# Das Code-Review führt nur in die Abnahme, zurück in den Bau oder zum Menschen
+case "${PHASE:-build}:$STAGE" in
+  inspect:built|inspect:accepted|inspect:review|inspect:approved|inspect:rejected) echo "Im Code-Review endest du mit passed, rework oder unresolved" >&2; exit 2 ;;
+  inspect:passed) ;;
+  *:passed) echo "passed gibt es nur im Code-Review" >&2; exit 2 ;;
+esac
+# In Code-Review und Abnahme sind Zwischenschritte kein Statuswechsel
+if { [ "${PHASE:-build}" = "accept" ] || [ "${PHASE:-build}" = "inspect" ]; } && { [ "$STATUS" = "checking" ] || { [ "$STATUS" = "working" ] && [ "$STAGE" != "rework" ]; }; }; then
   STATUS="accepting"; STEP=""
+  if [ "$PHASE" = "inspect" ]; then STATUS="inspecting"; fi
 fi
 [ -n "$SUMMARY" ] || { echo "Zusammenfassung fehlt" >&2; exit 2; }
 case "$STAGE" in question|rejected) [ -n "$QUESTION" ] || { echo "$STAGE braucht --question" >&2; exit 2; } ;; esac
@@ -56,6 +65,8 @@ gh issue edit "$ISSUE" -R "$REPO" "${ARGS[@]}" >/dev/null
 
 MARK="<!-- software-factory:$STATUS:$PHASE -->"
 [ "$STAGE" = "rework" ] && MARK="<!-- software-factory:rework:$PHASE -->"
+NAME="Abnahme"; NOTE=""
+if [ "$PHASE" = "inspect" ]; then NAME="Code-Review"; NOTE=" Die Abnahme ist nicht gelaufen."; fi
 comment() { FACTORY_COMMENT=1 gh issue comment "$ISSUE" -R "$REPO" --body-file - >/dev/null; }
 
 case "$STAGE" in
@@ -70,6 +81,9 @@ case "$STAGE" in
       echo "_Wenn du die Spec angepasst hast, schreib hier einen kurzen Kommentar. Dann prüft die Factory erneut._"; } | comment ;;
   built)
     { echo "$MARK"; echo "### 🔎 Pull Request erstellt, unabhängige Abnahme folgt: $PR_URL"; echo; echo "$SUMMARY"; } | comment ;;
+  passed)
+    { echo "$MARK"; echo "### 🔬 Code-Review bestanden, Abnahme folgt"; echo; echo "$SUMMARY";
+      if [ -n "$BODY_FILE" ] && [ -f "$BODY_FILE" ]; then echo; cat "$BODY_FILE"; fi; } | comment ;;
   accepted|review)
     REPORT=""; [ -n "$BODY_FILE" ] && [ -f "$BODY_FILE" ] && REPORT=$(cat "$BODY_FILE")
     { echo "$MARK"; echo "### 👀 Abnahme bestanden, bereit zum Review: $PR_URL"; echo; echo "$SUMMARY";
@@ -81,17 +95,17 @@ case "$STAGE" in
     fi ;;
   unresolved)
     REPORT=$(cat "$BODY_FILE")
-    { echo "$MARK"; echo "### ⚠️ Abnahme nicht bestanden, du entscheidest: $PR_URL"; echo; echo "$SUMMARY"; echo; echo "$REPORT"; echo;
-      echo "_Die Factory hat die Befunde nach mehreren Runden nicht beheben können. Prüf den PR selbst: Änderungswünsche hier ins Issue schreiben, oder PR schließen._"; } | comment
+    { echo "$MARK"; echo "### ⚠️ $NAME nicht bestanden, du entscheidest: $PR_URL"; echo; echo "$SUMMARY"; echo; echo "$REPORT"; echo;
+      echo "_Die Factory hat die Befunde nach mehreren Runden nicht beheben können.$NOTE Prüf den PR selbst: Änderungswünsche hier ins Issue schreiben, oder PR schließen._"; } | comment
     PR_NR="${PR_URL##*/}"
-    { echo "<!-- software-factory:acceptance -->"; echo "### ⚠️ Unabhängige Abnahme: nicht bestanden"; echo; echo "$REPORT"; } | gh pr comment "$PR_NR" -R "$REPO" --body-file - >/dev/null || true ;;
+    { echo "<!-- software-factory:acceptance -->"; echo "### ⚠️ $NAME nicht bestanden.$NOTE"; echo; echo "$REPORT"; } | gh pr comment "$PR_NR" -R "$REPO" --body-file - >/dev/null || true ;;
   rework)
-    { echo "$MARK"; echo "### 🔁 Abnahme nicht bestanden, zurück in die Entwicklung"; echo; echo "$SUMMARY"; echo; cat "$BODY_FILE"; } | comment ;;
+    { echo "$MARK"; echo "### 🔁 $NAME nicht bestanden, zurück in die Entwicklung"; echo; echo "$SUMMARY"; echo; cat "$BODY_FILE"; } | comment ;;
   failed)
     { echo "$MARK"; echo "### ⚠️ Die Factory kommt nicht weiter"; echo; echo "$SUMMARY"; echo;
       echo "_Schreib einen Kommentar mit einem Hinweis, dann versucht sie es erneut._"; } | comment ;;
 esac
 
 jq -n --arg status "$STATUS" --arg step "$STEP" --arg phase "$PHASE" --arg summary "$SUMMARY" --arg question "$QUESTION" --arg pr "$PR_URL" --argjson unresolved "$UNRESOLVED" \
-  '{status:$status, step:$step, phase:$phase, summary:$summary, question:$question, pr:$pr, unresolved:$unresolved, at:(now|todate)}' > /work/status.json
+  '{status:$status, step:$step, phase:$phase, summary:$summary, question:$question, pr:$pr, unresolved:$unresolved, at:(now|todate)}' > "${FACTORY_WORK:-/work}/status.json"
 echo "Gemeldet: $STAGE"

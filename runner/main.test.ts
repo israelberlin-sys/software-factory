@@ -260,6 +260,8 @@ test("factory-checkout behält ungepushte Commits, außer in der Abnahme", () =>
   g(repo, "push", "-q", "-u", "origin", "factory/1");
   const later = commit("nacharbeit");
   assert.equal(run("build"), later, "Nacharbeit");
+  assert.equal(run("inspect"), unpushed, "Code-Review nimmt den gepushten Stand");
+  g(repo, "checkout", "-q", "factory/1"); commit("noch eine");
   assert.equal(run("accept"), unpushed, "Abnahme nimmt den gepushten Stand");
 });
 
@@ -368,7 +370,7 @@ test("factory-checkout verkraftet add -N, verwaiste Sperren und sichert aufgelö
 
 // ---------- Auswertung eines beendeten Laufs (GitHub und Docker simuliert) ----------
 
-import { finish, setContainerUid, tick } from "./main.ts";
+import { columnOptions, finish, setContainerUid, tick } from "./main.ts";
 
 type Call = { cmd: string[]; stdin: string };
 const calls: Call[] = [];
@@ -409,15 +411,15 @@ let viewed: any = null; // Stand des Issues beim Nachladen, sonst wie in der Lis
   },
 };
 
-async function finishRun(phase: "check" | "build" | "accept", files: Record<string, string>, exitCode = 0, reason?: string, workflow?: string, specBody = "B", config = cfg(), mode = "new") {
+async function finishRun(phase: "check" | "build" | "inspect" | "accept", files: Record<string, string>, exitCode = 0, reason?: string, workflow?: string, specBody = "B", config = cfg(), mode = "new", sha?: string) {
   if (workflow) pinWorkflow(config, "a/b", { ...issue([]), body: specBody, labels: [{ name: workflow }] });
   const dir = join(config.dataDir, "jobs", "a__b__7");
   mkdirSync(dir, { recursive: true });
   for (const [f, content] of Object.entries(files)) writeFileSync(join(dir, f), content);
   calls.length = 0;
   const vorher = viewed;
-  viewed ??= { state: "OPEN", ...labeled("factory", `factory:${{ check: "checking", build: "working", accept: "accepting" }[phase]}`) };
-  try { await finish(config, { name: "sf-a-b-7", repo: "a/b", issue: 7, phase, mode, workflow, running: false,
+  viewed ??= { state: "OPEN", ...labeled("factory", `factory:${{ check: "checking", build: "working", inspect: "inspecting", accept: "accepting" }[phase]}`) };
+  try { await finish(config, { name: "sf-a-b-7", repo: "a/b", issue: 7, phase, mode, workflow, sha, running: false,
     startedAt: "2026-11-11T10:00:00Z", finishedAt: "2026-11-11T10:05:00Z", exitCode }, reason); } finally { viewed = vorher; }
   const metric = JSON.parse(readFileSync(join(config.dataDir, "metrics.jsonl"), "utf8").trim().split("\n").pop()!);
   const failedComment = calls.find((x) => x.cmd[1] === "issue" && x.cmd[2] === "comment")?.stdin ?? "";
@@ -853,6 +855,150 @@ test("gh im Container: eigene Kommentare am Issue nur über factory-report", () 
   const ja = [["issue", "comment", "7", "-R", "anderes/repo", "-b", "x"], ["api", "graphql", "-f", "query=query{viewer{login}}"], ["issue", "comment", "8", "-b", "x"], ["issue", "view", "7", "--comments"], ["pr", "comment", "7", "-b", "x"], ["api", "repos/a/b/issues/7/comments"], ["api", "repos/a/b/issues/7/comments", "--paginate", "--jq", ".[].body"], ["issue", "create", "--body", "issue comment 7"]];
   for (const a of ja) assert.equal(gh(a).stdout, `echt ${a.join(" ")}\n`);
   assert.equal(gh(nein[0], { FACTORY_COMMENT: "1" }).status, 0);
+});
+
+// ---------- Code-Review als eigene Phase ----------
+
+const INSPECT = { inspectModel: "opus" };
+const GEPRUEFT = k("4", "<!-- software-factory:accepting:inspect -->");
+const inspected = (c: Config, status: string, sha = headSha) =>
+  finishRun("inspect", { "status.json": status, "claude.jsonl": result() }, 0, undefined, undefined, "B", c, "new", sha);
+const PASSED = '{"status":"accepting"}';
+
+for (const wf of ["starter-kit", "pocock"]) test(`Code-Review (${wf}): nach dem Bau zuerst Opus, dann die Abnahme mit dem üblichen Modell`, () => mitPr(async () => {
+  const c = cfg({ ...INSPECT, model: "sonnet", workflow: wf });
+  const eins = (await start(c, "accepting", "B", [GEBAUT])).run!;
+  assert.match(eins, /sf\.sha=abc1234 .*MODEL=opus .*PHASE=inspect/);
+  assert.doesNotMatch(eins, /scenarios/); // Befunde gehen an den Bau, er darf die Szenarien nicht erfahren
+  assert.ok(calls.some((x) => x.cmd.includes("--add-label") && x.cmd.includes("factory:inspecting")));
+  assert.match(auftrag(c), /Phase \*\*Code-Review\*\*/);
+  const r = await inspected(c, PASSED);
+  assert.equal(r.metric.status, "accepting");
+  assert.equal(r.metric.model, "opus");
+  const zwei = (await start(c, "accepting", "B", [GEBAUT, GEPRUEFT])).run!;
+  assert.match(zwei, /PHASE=accept/);
+  assert.doesNotMatch(zwei, /MODEL=opus/);
+  assert.match(zwei, /scenarios:ro/);
+}));
+
+test("Code-Review: ohne Einstellung bleibt alles wie bisher", () => mitPr(async () => {
+  const run = (await start(cfg(), "accepting", "B", [GEBAUT])).run!;
+  assert.match(run, /PHASE=accept/);
+  assert.doesNotMatch(run, /sf\.sha/);
+  assert.match((await start(cfg(), "inspecting", "B", [GEBAUT])).run!, /PHASE=accept/); // abgeschaltet, während es lief
+}));
+
+test("Code-Review: gilt nur für genau den begutachteten Commit, Label und Kommentar zählen nicht", () => mitPr(async () => {
+  assert.match((await start(cfg(INSPECT), "accepting", "B", [GEBAUT, GEPRUEFT])).run!, /PHASE=inspect/);
+  const c = cfg(INSPECT);
+  await inspected(c, PASSED);
+  try {
+    headSha = "def5678";
+    assert.match((await start(c, "accepting", "B", [GEBAUT, GEPRUEFT])).run!, /PHASE=inspect/);
+    assert.match(auftrag(c), /abc1234\.\.HEAD/); // ab der zweiten Runde das Delta
+    for (const ende of ["question", "failed"])
+      assert.match((await start(c, ende, "B", [k("5", `<!-- software-factory:${ende}:accept -->`), k("6", "weiter")])).run!, /PHASE=inspect/, ende);
+  } finally { headSha = "abc1234"; }
+}));
+
+test("Code-Review: ändert sich der Branch währenddessen, zählt weder Review noch Abnahme", () => mitPr(async () => {
+  for (const [phase, status] of [["inspect", PASSED], ["accept", '{"status":"review"}']] as const) {
+    const c = cfg(INSPECT);
+    const r = await finishRun(phase, { "status.json": status, "claude.jsonl": result() }, 0, undefined, undefined, "B", c, "new", "0000000");
+    assert.equal(r.metric.status, "failed", phase);
+    assert.match(r.failedComment, /0000000.*abc1234/);
+    assert.match((await start(c, "failed", "B", [k("5", `<!-- software-factory:failed:${phase} -->`), k("6", "weiter")])).run!, /PHASE=inspect/);
+  }
+}));
+
+test("Code-Review: kann die Abnahme nicht überspringen", async () => {
+  assert.equal((await inspected(cfg(INSPECT), '{"status":"review"}')).metric.status, "failed");
+  assert.equal((await inspected(cfg(INSPECT), '{"status":"review","unresolved":true}')).metric.status, "unresolved");
+});
+
+test("Code-Review: Nachweis übersteht Abbruch, Fehler und Rückfrage der Abnahme", () => mitPr(async () => {
+  for (const [files, exit, stage] of [[{}, 143, "accepting"], [{ "status.json": '{"status":"failed"}' }, 0, "failed"], [{ "status.json": '{"status":"question"}' }, 0, "question"]] as const) {
+    const c = cfg(INSPECT);
+    await inspected(c, PASSED);
+    await finishRun("accept", { ...files, "claude.jsonl": exit ? "" : result() }, exit, undefined, undefined, "B", c, "new", headSha);
+    const verlauf = stage === "accepting" ? [GEPRUEFT] : [k("5", `<!-- software-factory:${stage}:accept -->`), k("6", "weiter")];
+    assert.match((await start(c, stage, "B", verlauf)).run!, /PHASE=accept/, stage);
+  }
+}));
+
+test("Code-Review: GitHub-Störung startet nichts, ein fehlender Branch geht an den Menschen", () => mitPr(async () => {
+  try {
+    refError = "HTTP 502";
+    const gestoert = await start(cfg(INSPECT), "accepting", "B", [GEBAUT]);
+    assert.equal(gestoert.run, undefined);
+    assert.equal(gestoert.comment, "");
+    refError = "gh: Not Found (HTTP 404)";
+    const fehlt = await start(cfg(INSPECT), "accepting", "B", [GEBAUT]);
+    assert.equal(fehlt.run, undefined);
+    assert.match(fehlt.comment, /failed:build -->[\s\S]*nicht gepusht/);
+  } finally { refError = ""; }
+}));
+
+test("Code-Review: Wunsch währenddessen geht in den Bau, Abbruch startet einmal neu", () => mitPr(async () => {
+  const c = cfg(INSPECT);
+  await start(c, "accepting", "B", [GEBAUT]);
+  assert.match((await start(c, "accepting", "B", [GEBAUT, k("6", "Bitte blau"), GEPRUEFT])).run!, /sf\.mode=change-request .*PHASE=build/);
+  const d = cfg(INSPECT);
+  await start(d, "accepting", "B", [GEBAUT]);
+  const marke = k("5", "<!-- software-factory:question:inspect -->");
+  assert.match((await start(d, "question", "B", [GEBAUT, k("4", "Bitte blau"), marke, k("6", "ja")])).run!, /PHASE=build/);
+  const e = cfg(INSPECT);
+  assert.equal((await finishRun("inspect", {}, 143, undefined, undefined, "B", e, "new", headSha)).metric.status, "aborted");
+  assert.match((await start(e, "inspecting", "B", [GEBAUT])).run!, /PHASE=inspect/);
+  assert.equal((await finishRun("inspect", {}, 143, undefined, undefined, "B", e, "new", headSha)).metric.status, "failed");
+}));
+
+test("Code-Review und Abnahme zählen ihre Runden getrennt", () => mitPr(async () => {
+  const rück = (id: string, phase: string) => k(id, `<!-- software-factory:rework:${phase} -->`);
+  const c = cfg({ ...INSPECT, maxReworks: 2 });
+  await start(c, "accepting", "B", [rück("1", "inspect"), rück("2", "inspect"), GEBAUT]);
+  assert.match(auftrag(c), /Review-Runde: 3 \(letzte Runde/);
+  await inspected(c, PASSED);
+  await start(c, "accepting", "B", [rück("1", "inspect"), rück("2", "inspect"), GEPRUEFT]);
+  assert.match(auftrag(c), /Abnahme-Runde: 1\n/);
+  const d = cfg({ ...INSPECT, maxReworks: 2 }); // bestanden setzt die Review-Runden zurück
+  await start(d, "accepting", "B", [rück("1", "inspect"), GEPRUEFT, rück("5", "accept"), GEBAUT]);
+  assert.match(auftrag(d), /Review-Runde: 1\n/);
+}));
+
+test("Board: vorhandene Spalten behalten ihre ID, sonst verlören die Karten ihren Status", () => {
+  const text = columnOptions([{ id: "x1", name: "Fertig" }, { id: "x2", name: "Todo" }]);
+  assert.match(text, /\{id: "x1", name: "Fertig"/);
+  assert.match(text, /\{name: "Code-Review"/);
+  assert.doesNotMatch(text, /x2/);
+});
+
+test("factory-report: im Code-Review nur bestanden, Rückgabe oder ungelöst", () => {
+  const dir = tmp(), bericht = join(dir, "b.md"), protokoll = join(dir, "gh.log");
+  writeFileSync(bericht, "Befund 1");
+  writeFileSync(join(dir, "gh"), `#!/bin/bash\necho "gh $*" >> "${protokoll}"\ncase "$*" in *--body-file*) cat >> "${protokoll}" ;; esac\n`, { mode: 0o755 });
+  const report = (phase: string, ...args: string[]) => {
+    writeFileSync(protokoll, "");
+    const code = spawnSync("bash", [join(import.meta.dirname, "..", "image", "bin", "factory-report"), ...args], { encoding: "utf8",
+      env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, PHASE: phase, REPO: "a/b", ISSUE: "7", FACTORY_WORK: dir } }).status;
+    return { code, log: readFileSync(protokoll, "utf8") };
+  };
+  const pr = ["--pr", "https://x/pull/1", "--body-file", bericht];
+  const gut = report("inspect", "passed", "ok", "--body-file", bericht);
+  assert.equal(gut.code, 0);
+  assert.match(gut.log, /factory:accepting[\s\S]*accepting:inspect -->[\s\S]*Code-Review bestanden[\s\S]*Befund 1/);
+  assert.equal(JSON.parse(readFileSync(join(dir, "status.json"), "utf8")).status, "accepting");
+  assert.match(report("inspect", "rework", "x", "--body-file", bericht).log, /rework:inspect -->[\s\S]*Code-Review nicht bestanden/);
+  assert.match(report("inspect", "unresolved", "x", ...pr).log, /review:inspect -->[\s\S]*Abnahme ist nicht gelaufen/);
+  assert.match(report("inspect", "verifying", "x").log, /factory:inspecting/);
+  for (const stand of ["accepted", "review", "built", "approved"]) {
+    const nein = report("inspect", stand, "x", ...pr);
+    assert.equal(nein.code, 2, stand);
+    assert.equal(nein.log, "", stand);
+  }
+  assert.equal(report("accept", "passed", "x").code, 2);
+  assert.equal(report("build", "passed", "x").code, 2);
+  assert.match(report("accept", "rework", "x", "--body-file", bericht).log, /rework:accept -->[\s\S]*Abnahme nicht bestanden/);
 });
 
 // ---------- Bau im Workflow pocock (claude, gh und factory-report simuliert) ----------

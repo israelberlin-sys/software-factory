@@ -14,7 +14,7 @@ Einzelne Features können nach dem Workflow von **Matt Pocock** laufen, mit sein
    gh issue edit <nummer> --add-label pocock --add-label factory
    ```
 
-4. **Server:** Prüfung → `/to-tickets` → `/implement-spec` → Pflicht-Checks → Push und Pull Request → unabhängige Abnahme.
+4. **Server:** Prüfung → `/to-tickets` → `/implement-spec` → Pflicht-Checks → Push und Pull Request → Code-Review (falls `inspectModel` gesetzt ist) → unabhängige Abnahme.
 5. **Du:** Pull Request prüfen und mergen, sobald das Issue `factory:review` trägt.
 
 Der Workflow steht mit der Übernahme fest. Ein später gesetztes oder entferntes Label ändert ein laufendes Issue nicht. Nach einer Ablehnung wird neu entschieden.
