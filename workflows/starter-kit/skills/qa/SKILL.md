@@ -64,7 +64,7 @@ Use [template.md](template.md): each AK/EC with result, bugs with severity and r
 - **NOT READY:** fix (back to implementing) or, after three rounds, report honestly in the PR with assessment "Bitte genau prüfen". Red checks or a red E2E suite are never handed over this way: that is `factory-report failed`. Only exception: E2E tests proven to be red on the default branch already (see playbook)
 
 ## Bug Mode (for bug issues and small changes titled "Änderung:")
-The free-text check in step 2 and step 2b apply here too, but only for what the change makes new or worse. Report existing defects in the PR, do not fix them.
+The free-text check in step 2 and step 2b apply here too, but only for what the issue asks for and what the change makes new or worse. Report other existing defects in the PR, do not fix them.
 
 No feature folder needed. Verify the failing test is now green, test the reported scenario manually, run regression on related features. Put the result into the PR body instead of a qa-report.md.
 
